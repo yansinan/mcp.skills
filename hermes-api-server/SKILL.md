@@ -378,11 +378,16 @@ ssh x1tablet 'journalctl --user --since "10 min ago" | grep -iE "api_server|plac
   即使事后删除文件，历史提交里依然能翻出来 —— **必须轮换 key 才算修复**。
   正确姿势：脚本/文档里只放 `os.environ["HERMES_API_KEY"]`，值由 `~/.hermes/.env` 的
   `API_SERVER_KEY` 提供。
+  > 2026-11-30 实例：helix 的 API key 曾硬编码在 `SKILL.md` 和 `scripts/hermes_api_client.py`，
+  > 已验证该 key 在公开仓库可匿名拉到、且**当时仍然有效**（正确 key → 200，错 key → 401）。
+  > 工作树已改成读环境变量，但 `git log -S` 仍能翻到旧值 —— **key 必须由用户在 helix 轮换**。
 - **key 轮换流程**（被公开泄露时）：
   1. 在服务端改 `~/.hermes/.env` 的 `API_SERVER_KEY=<new>`（≥16 字符，建议 `openssl rand -hex 32`）
   2. 重启 API server（`systemctl --user restart hermes-gateway.service`）
   3. 客户端同步更新 `HERMES_API_KEY`
   4. 验证旧 key 失效：`curl -o /dev/null -w '%{http_code}' http://<host>:8643/v1/models -H "Authorization: Bearer <old>"` → 应为 401
+  5. 确认历史已不可见：`git log --all -S "<old-key>" --oneline` → 若仍有命中，历史仍泄露，
+     只能靠轮换解决（改写历史会破坏他人 clone）
 
 ---
 
