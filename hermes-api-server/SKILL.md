@@ -296,9 +296,12 @@ HermesClient(url, key, session_title_prefix="")
 ```bash
 # 默认 target = x1tablet:8643
 cd /home/dr/.hermes/skills/local/hermes-api-server/scripts/
+# key 从环境变量取，不要硬编码进文档（公网仓库会被看到）
+export HERMES_API_KEY="$(grep -m1 '^API_SERVER_KEY=' ~/.hermes/.env | cut -d= -f2-)"
 python3 -c "
+import os
 from hermes_api_client import HermesClient
-c = HermesClient('http://100.66.66.249:8643', 'Kino501502666666')
+c = HermesClient('http://100.66.66.249:8643', os.environ['HERMES_API_KEY'])
 print('ping:', c.ping())
 print('health:', c.health())
 "
@@ -369,6 +372,17 @@ ssh x1tablet 'journalctl --user --since "10 min ago" | grep -iE "api_server|plac
 - 默认 **不开启 CORS**，浏览器直连才需 `API_SERVER_CORS_ORIGINS`
 - `API_SERVER_HOST=0.0.0.0` 暴露在网络上 — tailnet 场景：绑 100.64.0.0/10 范围
 - Tailscale: 仅放行 `tailscale0` / `tailscale1` 接口，不放 docker bridge
+- **⛔ 永远不要把真实 key 写进 SKILL.md / 脚本 / 任何会进 git 仓库的文件**
+  本仓库 `yansinan/mcp.skills` 是**公开仓库**（`https://github.com/yansinan/mcp.skills` 可匿名访问，
+  `raw.githubusercontent.com` 也能直接拉到文件内容）。一旦 key 进了 git 历史，
+  即使事后删除文件，历史提交里依然能翻出来 —— **必须轮换 key 才算修复**。
+  正确姿势：脚本/文档里只放 `os.environ["HERMES_API_KEY"]`，值由 `~/.hermes/.env` 的
+  `API_SERVER_KEY` 提供。
+- **key 轮换流程**（被公开泄露时）：
+  1. 在服务端改 `~/.hermes/.env` 的 `API_SERVER_KEY=<new>`（≥16 字符，建议 `openssl rand -hex 32`）
+  2. 重启 API server（`systemctl --user restart hermes-gateway.service`）
+  3. 客户端同步更新 `HERMES_API_KEY`
+  4. 验证旧 key 失效：`curl -o /dev/null -w '%{http_code}' http://<host>:8643/v1/models -H "Authorization: Bearer <old>"` → 应为 401
 
 ---
 

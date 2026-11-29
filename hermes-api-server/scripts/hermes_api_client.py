@@ -25,6 +25,7 @@ Token 节约核心策略：
 """
 
 import json
+import os
 import socket
 import time
 import urllib.request
@@ -461,7 +462,8 @@ if __name__ == "__main__":
     import sys
 
     BASE = sys.argv[1] if len(sys.argv) > 1 else "http://100.66.66.249:8643"
-    KEY = sys.argv[2] if len(sys.argv) > 2 else "Kino501502666666"
+    # key 优先取命令行参数，其次取环境变量 HERMES_API_KEY；不要把真实 key 写进代码
+    KEY = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("HERMES_API_KEY", "")
 
     client = HermesClient(BASE, KEY, session_title_prefix="[test] ")
 
