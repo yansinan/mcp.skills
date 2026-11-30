@@ -47,7 +47,7 @@ cat ~/.hermes/skills/.bundled_manifest | sed 's/:.*//'
 > **必须用 `terminal(background=true, notify_on_complete=true)`**。
 
 **优先调用现成脚本** —— `scripts/reset_bundled_skills.py` 已经封装了
-"读 manifest → 逐个 reset → 写日志 → DONE 标记"的完整循环。
+"读 manifest → 三路分发 → 逐个 reset/repair → 写日志 → DONE 标记"的完整循环。
 脚本位于 skill 自带的 `scripts/` 子目录下（绝对路径：
 `~/.hermes/skills/local_share/hermes/reset-bundle-skills/scripts/reset_bundled_skills.py`）。
 在 background terminal 中直接调用：
@@ -56,6 +56,16 @@ cat ~/.hermes/skills/.bundled_manifest | sed 's/:.*//'
 python3 ~/.hermes/skills/local_share/hermes/reset-bundle-skills/scripts/reset_bundled_skills.py
 # 或 backup 手动循环：见下
 ```
+
+**脚本的三路分发**（manifest 里的名字不止在 repo `skills/` 树里，逐个 reset 会漏）：
+
+| manifest 条目在哪 | 脚本动作 | 日志标记 |
+|---|---|---|
+| repo `skills/` 树 | `reset_bundled_skill(restore=...)` | `OK` |
+| `optional-skills/` 且副本有漂移 | `restore_official_optional_skill(restore=True)` | `REPAIRED` |
+| `optional-skills/` 且副本已逐字节一致 | 只记基线 | `CANONICAL` |
+| 上游已删 / hub 装（两边都没有） | 只报告，不动文件 | `NO-SOURCE` |
+| manifest 哈希过期但副本仍与上游一致 | 刷新 manifest 哈希 | `REBASELINED` |
 
 如果脚本不可用（路径漂移、文件被误删），手动循环 fallback：
 
@@ -94,15 +104,22 @@ PYTHONPATH=/home/dr/.hermes/hermes-agent \
 
 ```bash
 LOG=/home/dr/.hermes/logs/reset-bundle-$(date +%Y%m%d).log
-grep -c "Restored" "$LOG"      # 确认恢复数量
-tail -5 "$LOG"                 # DONE 在末尾
+tail -1 "$LOG"     # 末行是汇总：DONE restored=N repaired=N canonical=N no_source=N rebaselined=N failed=N
+
+# 各动作分类计数
+grep -oE "^(OK|FAIL|REPAIRED|CANONICAL|NO-SOURCE|REBASELINED)" "$LOG" | sort | uniq -c
 
 # Parse 错误 smoke test（必须）—— 重置后任何 skill 的 frontmatter
 # 或 references 损坏都会在这里暴露
 hermes skills list 2>&1 | grep -iE "error|invalid|warn" | head -10
-hermes skills list 2>&1 | wc -l               # 约 150 行（72 bundled + 50~70 local）
+hermes skills list 2>&1 | wc -l               # 约 100 行（bundled + local + local_share）
 ```
 
+> ⚠️ **判定成功要看末行 `failed=0`**，不要 grep "Restored" —— 脚本的日志标记是
+> `OK`/`REPAIRED`/`CANONICAL`/`NO-SOURCE`/`REBASELINED`，没有 "Restored" 字样。
+> `NO-SOURCE` 不是失败，是"上游已删或 hub 装的 skill"，脚本刻意保留其 manifest
+> 条目作为 provenance（删掉条目会让副本被误读成用户自建）。
+>
 > ⚠️ 日志写 `/home/dr/.hermes/logs/`，**不要写 /tmp**（x1tablet 的 /tmp 是 8G tmpfs，可能写满）。
 
 ### 4. （可选）重建 manifest 基线
@@ -142,7 +159,8 @@ hermes skills reset <name> --restore --rebaseline
 | **`bundled_missing` 不是失败，是"这个 skill 在 optional-skills/ 里"**（2026-11-29 实测） | manifest 53 条里只有 13 条在 repo `skills/` 树，21 条在 `optional-skills/`。`reset_bundled_skill()` 返回 `bundled_missing` 时改调 `restore_official_optional_skill(name, restore=True)` 即可，**21 条全部恢复且与上游逐字节一致**。只有既不在 repo 树也不在 optional 的才是真失败（2026-11-29：19 条，全是 hub 装的或上游已删） |
 | **`hermes skills sync --quiet` 报 `invalid choice: 'sync'`** | 2026-11-29 再次确认：不存在 `sync` 子命令。重建 manifest 基线用 `hermes skills reset <name> --restore --rebaseline`，或直接 `reset --restore`（隐式重建）。见下方"关于 `hermes skills sync`" |
 | **`repair-official` 成功但你的 grep 判成失败**（2026-11-30 实测） | 成功文案是 `Official optional skill repair complete.`（不是 "Restored"/"ok"）。若用 `grep -qiE 'restored\|✓\|ok\|success\|repaired'` 判定，21 条真成功会被误判为 FAIL。判定用**精确两分法**：有 `Official optional skill repair complete.` = 成功；有 `Official optional skill not found:` = 真失败；两者都没 = 看别的错误 |
-| **`.restore-backups` 里的 SKILL.md 会漏进 `hermes skills list`**（2026-11-30 实测） | `agent/skill_utils.py` 的 `EXCLUDED_SKILL_DIRS` 含 `.archive`/`.curator_backups` 但**不含 `.restore-backups`** → 备份里的 skill 会被当成活跃 skill 上报，污染 skill prompt。判断：`hermes skills list \| grep restore-backups` 有输出即为中招 |
+| **`.restore-backups` 里的 SKILL.md 会漏进 `hermes skills list`**（2026-11-30 实测，2026-12-01 已修） | `agent/skill_utils.py` 的 `EXCLUDED_SKILL_DIRS` 含 `.archive`/`.curator_backups` 但**不含 `.restore-backups`** → 备份里的 skill 会被当成活跃 skill 上报，污染 skill prompt。判断：`hermes skills list \| grep restore-backups` 有输出即为中招。**修法**：把 `".restore-backups"` 加进 `EXCLUDED_SKILL_DIRS` —— 一举同时解决 phantom skill 上报**和**备份目录逐日套娃（备份目录被排除后不再被 `_move_to_restore_backup` 扫到，新备份不会把旧备份再包一层） |
+| **删 manifest 条目 = 毁掉 provenance**（2026-12-01 实测） | manifest 条目是"这个副本源自上游"的唯一记录。`--rebaseline` 若对 optional / no-source 名字执行 `del manifest[name]`，副本就会退化成用户自建 skill（`list-modified` 不再追踪它）。**正确做法**：副本仍与上游逐字节一致时，刷新 manifest 哈希（`REBASELINED`），**不删条目** |
 | **每次 repair-official 都会把旧备份再套一层**（2026-11-30 实测） | `restore_official_optional_skill()` 的 `backup_root` 固定在 `<skills>/.restore-backups/official-optional-<ts>/`，而 `_move_to_restore_backup()` 移动的是**上一次备份目录里的同名 skill**（`_iter_active_skill_mds` 也会扫到备份目录）→ 目录逐日嵌套变深。实测 8 个备份目录已产生 13 层 `.restore-backups` 嵌套。清理时只删最外层一层即可，别递归删 |
 | **要判断"是否真的被改过"，用 `hermes skills list-modified` 而不是比对文件** | 2026-11-29 实测：`list-modified` 输出 *"No user-modified bundled skills — everything tracks upstream"*。手工 diff 会因为 manifest 记的是 hash、目录路径推导方式不同而误报 drift（踩过两次假报警：`DIFFERS` ×13、`MISSING` ×31） |
 | **改 skill 前先确认它不是远端 submodule 的一部分** | `~/.hermes/skills/local_share` 的 remote `git@github.com:yansinan/mcp.skills.git` 同时是 `~/workspace/hermes-chores.mcp` 的 **git submodule**（`.gitmodules: path=skills`），且 serverhome 的 `mcpChores` MCP 直接 `stdio` 跑 `/mcps/hermes-chores.mcp/mcp-server.py`（它扫 `skills/` 目录）。工作树里的删除如果提交上去，会让 serverhome 的 mcpChores live submodule 丢文件。判断方法：`git ls-tree -r --name-only origin/main \| wc -l` 对比提交前后的文件数 |
