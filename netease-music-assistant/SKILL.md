@@ -31,7 +31,7 @@ description: >
 | **用户数据** | `user favorite/history/listen-ranking` |
 | **歌词** | `song lyric` |
 
-**⚠️ 登录门控**：ncm-cli v0.1.6 的命令是登录门控的。登录前只显示约 10 个播放控制命令，登录后才显示全部。先用 `ncm-cli login --check` 确认登录态。
+**⚠️ 登录门控**：ncm-cli v0.1.6 的命令是登录门控的。登录前只显示约 10 个播放控制命令，登录后才解锁全部（搜索 / 推荐 / 红心 / 歌单 …）。先用 `ncm-cli login --check` 确认登录态；**完整命令清单见 `netease-music-cli` 技能**。
 
 **ncm-go 已废弃并删除** —— 该 Go 二进制依赖 Playwright Chromium，用户不接受。所有操作通过 ncm-cli 完成。
 

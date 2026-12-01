@@ -34,10 +34,14 @@ daemon (systemd --user, 10s 慢兜底) ─────────────�
 
 ### ncm-cli 命令门控【关键发现】
 
-`ncm-cli v0.1.6` 的 `commands` 输出依赖登录状态：登录前只有约 10 个播放控制命令（`play/pause/resume/next/prev/state/volume/queue/login/logout/config/tui/upgrade/commands/diag/cloudupload/cloud`），登录后自动包含约 40+ 个数据操作命令（`search song/album/playlist/all`、`song like/dislike/lyric`、`recommend daily/heartbeat/fm`、`user favorite/history/listen-ranking/info`、`playlist collected/radar/create/get/tracks/add/remove`、`album get/collected/tracks`、`comment list-hot/post/reply`、`note publish/delete/detail`、`podcast categories/voices/voiceUpload/voicelistCreate` …）。
+`ncm-cli v0.1.6` 的 `commands` 输出**依赖登录状态**：登录前只有约 10 个播放控制命令，
+登录后才解锁约 40+ 个数据操作命令（搜索 / 推荐 / 红心 / 歌单 / 评论 …）。
 
 - 判断是否已登录：`ncm-cli login --check --output json` 返回 `"success": true`
 - 判断实际可用命令：`ncm-cli commands`（登录前后输出不同）
+
+**完整命令清单（约 40+ 条）属 `netease-music-cli` 技能** → 见该技能的「⚠️ 登录门控」。
+本技能只关心安装 / daemon / waybar 集成，不重复命令目录。
 
 ## 文件布局（部署后）
 

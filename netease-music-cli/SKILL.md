@@ -86,7 +86,8 @@ NCM_CLI_PATH = os.path.expanduser("~/.local/bin/ncm-cli")
 /home/dr/.local/bin/ncm-player state-get <key>        # 输出裸值，给脚本取值
 ```
 
-`/tmp/ncm-state.json`（由 daemon 与控制命令写入）支持的 key：
+`/tmp/ncm-state.json` 的**完整字段表**（含写入者、sync_state 流程、waybar 模块表）属
+`ncm-cli-setup` 技能 → 见 `ncm-cli-setup` 的「状态文件与缓存」。本技能只列脚本会直接读的值：
 
 | key | 含义 |
 |---|---|
@@ -102,17 +103,9 @@ NCM_CLI_PATH = os.path.expanduser("~/.local/bin/ncm-cli")
 | `liked_song_id` | 已红心歌曲的加密 ID（用于 ❤/♡ 比较） |
 | `fav_playlist_id` | 红心歌单加密 ID（缓存） |
 
-waybar 模块用「连续 while 输出」的子命令，不要自己轮询文件：
-
-| waybar 模块 | exec | 内置节奏 |
-|---|---|---|
-| `custom/ncm-play` | `ncm-player waybar-play` | 2s |
-| `custom/ncm-pl` | `ncm-player waybar-pl` | 5s |
-| `custom/ncm-like` | `ncm-player waybar-like` | 5s |
-| `custom/ncm-nowplaying` | `ncm-player waybar-nowplaying` | 5s |
-| `custom/ncm-status` | `ncm-player state-get-json status_icon` | `interval: 30` + `signal: 6` |
-
-`current_encrypted_id` / `current_title` / `current_artist` 由 `ncm-playlist` 与 `heartbeat_play` 播放新歌时写入 `/tmp/ncm-current.json`，daemon 下一轮合并进 `/tmp/ncm-state.json` —— 供 `ncm-player like` 等需要当前歌曲 ID 的命令读取。
+`current_encrypted_id` / `current_title` / `current_artist` 由 `ncm-playlist` 与 `heartbeat_play`
+播放新歌时写入 `/tmp/ncm-current.json`，daemon 下一轮合并进 `/tmp/ncm-state.json` ——
+供 `ncm-player like` 等需要当前歌曲 ID 的命令读取。
 
 ## 性能：ncm-cli 每次调用 ~365ms
 
