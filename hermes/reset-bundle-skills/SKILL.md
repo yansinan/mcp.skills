@@ -166,6 +166,8 @@ hermes skills reset <name> --restore --rebaseline
 | **改 skill 前先确认它不是远端 submodule 的一部分** | `~/.hermes/skills/local_share` 的 remote `git@github.com:yansinan/mcp.skills.git` 同时是 `~/workspace/hermes-chores.mcp` 的 **git submodule**（`.gitmodules: path=skills`），且 serverhome 的 `mcpChores` MCP 直接 `stdio` 跑 `/mcps/hermes-chores.mcp/mcp-server.py`（它扫 `skills/` 目录）。工作树里的删除如果提交上去，会让 serverhome 的 mcpChores live submodule 丢文件。判断方法：`git ls-tree -r --name-only origin/main \| wc -l` 对比提交前后的文件数 |
 | **`local_share` 工作树比 HEAD 少几十个文件 ≠ 要删**（2026-11-30 实测） | curator 会把 skill 搬到 `~/.hermes/skills/.archive/`，导致 local_share 工作树出现大量 ` D`。这些 skill **在 serverhome 的 mcpChores 里仍在服役**（实测 `docker exec litellm ls /mcps/hermes-chores.mcp/skills/` 能看到 `browser-content-extraction`/`skill-curation`/`user-preferences`/`back-end` 等）。**提交必须逐路径 `git add <file>`，禁用 `git add -A`** —— 否则会把这 30 个 skill 从远端删掉，serverhome 的 MCP 工具随之消失 |
 | **ccr 把 terminal 输出压成空字符串** | `df -h`、`ls -la /tmp/` 等长输出可能被 headroom ccr 压到 <1KB。绕道：把输出 redirect 到 `/home/dr/.hermes/_chk.txt`，用 `read_file` 读出，或 `split -l 1` 拆成单行文件逐行 read |
+| **cron 里 `notify_on_complete=true` 不可用**（2026-12-02 实测） | 一次性 runner（cron job / `hermes -z` / Kanban worker）收不到异步完成通知：`terminal` 返回 `notify_unsupported: ... one-shot runner ...`。**仍要用 `background=true`**（前台 60s 必超时），改用 `process_manage(action='wait'|'poll')` 取结果，或直接读脚本自己写的日志文件（`/home/dr/.hermes/logs/reset-bundle-YYYYMMDD.log`） |
+| **cron 里 `execute_code` 被拒**（2026-12-02 实测） | 无人在场时 `execute_code` 被 `approvals.cron_mode` 拦截：`BLOCKED: execute_code runs arbitrary local Python ... Cron jobs run without a user present to approve it`。**cron 脚本一律用 `terminal` 工具**，别写 `from hermes_tools import terminal` 的 Python 包装 |
 
 ## 关于 `hermes skills sync`
 
