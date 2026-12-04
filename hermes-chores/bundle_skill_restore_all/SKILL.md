@@ -24,7 +24,7 @@ tags:
 | `scripts/restore_all.py` | ❌ 脚本不存在。正确的是 `reset-bundle-skills/scripts/reset_bundled_skills.py` |
 | `~/.hermes/skills/local/hermes_chores/...` 路径 | ❌ 目录不存在。脚本在 `~/.hermes/skills/local_share/hermes/reset-bundle-skills/scripts/` |
 
-**唯一推荐路径**：
+**唯一推荐路径**（完整版见 `reset-bundle-skills` 技能）：
 
 ```bash
 PYTHONPATH=/home/dr/.hermes/hermes-agent \

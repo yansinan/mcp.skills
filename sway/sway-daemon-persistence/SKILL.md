@@ -452,17 +452,18 @@ journalctl --user -u swayidle.service -f  # 实时跟踪
 journalctl --user -u swayidle.service -n 50 --no-pager  # 最近 50 条
 ```
 
-### 6. RestartSec 别设太短
+### 7. RestartSec=2 避免日志洪泛
 
-`RestartSec=0` 或 `1` 可能导致 swayidle 连续 crash 后频繁 restart 冲刷 journal。实测 `RestartSec=2` 够用。
+`RestartSec=0` 或 `1` 会让 swayidle 连续 crash 后频繁 restart 冲刷 journal（日志翻几十倍）。实测 `RestartSec=2` 够用。
 
-### 7. swayidle 重启后计时重置
+### 8. sway 升级后版本校验
 
-此后 `sway --version` 应显示新版本（如 1.12）。
+升级 sway 后 `sway --version` 应显示新版本（如 1.12）。
 
-**参考**：`references/sway-sid-upgrade-dpkg-conffile.md` — 完整升级步骤 + 验证。
+**参考**：`references/sway-sid-upgrade-dpkg-conffile.md` — 完整升级步骤 + 验证；
+`references/sway-version-upgrade-pitfalls.md` — sway/swayidle 版本配对矩阵（**两者必须同升**）。
 
-### 8. sway 重启后 systemd --user 服务 SWAYSOCK
+### 9. sway 重启后 systemd --user 服务 SWAYSOCK
 
 **现象**：swayidle 不触发 idle（mark-idle / screensaver 全静默）、sway-session 不保存布局。`journalctl --user -u swayidle` 无 idle 事件。
 
@@ -481,7 +482,7 @@ cat /proc/$(pidof swayidle)/environ | tr '\0' '\n' | grep SWAYSOCK
 ls /run/user/$(id -u)/sway-ipc.*.sock
 ```
 
-### 9. sway-session daemon PID 堆积
+### 10. sway-session daemon PID 堆积
 
 **现象**：`pgrep -af "sway-session.py --daemon"` 显示多个 daemon 进程（预期 1 个），旧进程 PPID=1（孤儿）或无 SWAYSOCK。
 
@@ -495,10 +496,6 @@ kill <多余PID>
 ```
 
 **代码级修复建议**：sway-session 的 `save()` 函数应在每次调用前重新 `find_swaysock()`，而非只启动时固定一次。
-
-### 10. swayidle.service RestartSec 2s 避免日志洪泛
-
-`RestartSec=2` 在 crash-restart 循环时防止 journal 被刷屏。经验值：`RestartSec=0` 或 `1` 导致 swayidle 连续 crash 日志翻几十倍，`RestartSec=2` 已够用。
 
 ### 11. swayidle `resume` 关键字不接受 timeout 参数（man 没说清）
 
@@ -566,7 +563,7 @@ sway reload / 启动外部组件（waybar / mpv / ncm 等）有多个 sway 级�
 **`SWAYSOCK` 过期只在以下场景发生**：
 - 从**外部 shell**（TTY、hermes terminal、SSH）手动启动 waybar
 - 外部 shell 的 `SWAYSOCK` 环境变量指向**旧的 sway session**（sway 重启后 PID 变了，但 shell 里残留旧值）
-- sway 重启后 **systemd --user 服务也出现同样的 stale SWAYSOCK 问题**（见第 10 节）
+- sway 重启后 **systemd --user 服务也出现同样的 stale SWAYSOCK 问题**（见上文「sway 重启后 systemd --user 服务 SWAYSOCK」节）
 
 **修复（外部 shell）**：`export SWAYSOCK=$(ls /run/user/$(id -u)/sway-ipc.*.sock 2>/dev/null | head -n 1)`
 **正确方案（2026-06-24 已验证 — 推翻之前推荐写法）**：sway config 用 `exec_always bash -c 'killall -e waybar; ... & ... & wait'`。**不要用 `exec_always exec waybar -c ...`**。

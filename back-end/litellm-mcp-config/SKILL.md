@@ -697,18 +697,16 @@ LiteLLM 在原生 MCP 端点下会自动为工具名添加 server 前缀：
 
 自建 STDIO MCP 服务器的 `tools/list` 返回空工具列表时，**无 stdout 错误也无 stderr 输出**（静默失败）。常见原因：
 
-**目录深度不匹配**：`load_entries` 扫描 `skills/` 下直接子目录的 `SKILL.md`，但仓库结构用了分类子目录（例如 `mcp.skills` 的 `back-end/<name>/SKILL.md` 或 `hermes-chores/<name>/SKILL.md`，多了一层分类目录）。
+**目录深度不匹配**：扫描器只找 `skills/<name>/SKILL.md`，但仓库结构用了分类子目录（`mcp.skills` 的 `back-end/<name>/SKILL.md`、`hermes-chores/<name>/SKILL.md`、`sway/<name>/SKILL.md`，多了一层分类目录）。
 
-两种常见情况：
-- **旧模式**：`skills/local/<name>/SKILL.md`（平铺，`local/` 是虚拟分类）
-- **新模式**（mcp.skills 子模块）：`skills/back-end/<name>/SKILL.md` 或 `skills/hermes-chores/<name>/SKILL.md`（真实分类目录）
+**唯一正确解法：把扫描器改成递归**。
 
 ```python
-# ❌ 只扫一级：skills/<name>/SKILL.md — 找不到任何技能
+# ❌ 只扫一级：skills/<name>/SKILL.md — 分类目录下的技能全部漏掉
 for sub in sorted(skills_dir.iterdir()):
     skill_md = sub / "SKILL.md"
 
-# ✅ 方案 A（推荐 — 容许多层目录）：递归扫描
+# ✅ 递归扫描：目录有 SKILL.md 就收录，没有就继续下钻
 def _scan(dir_path):
     for sub in sorted(dir_path.iterdir()):
         if not sub.is_dir():
@@ -718,17 +716,13 @@ def _scan(dir_path):
         else:
             _scan(sub)   # 继续下钻
 _scan(skills_dir)
-
-# ✅ 方案 B（替代 — 保持原始 load_skills 简单）：展平目录
-# 如果 skills/ 下多了一层级（如 skills/local/<name>/），可以直接移上来：
-#   mv skills/local/* skills/  &&  rmdir skills/local
-# 恢复原始 load_skills 的一级扫描即可，无需改代码。
-# 适用场景：多出的层级是分类前缀（local/、back-end/ 等）而非真正的嵌套结构。
-
-**选择策略**：递归扫描（方案 A）适用于技能库可能持续增长层级的场景；展平目录（方案 B）适用于多余层级是历史遗留且无分类价值时，优点是保持脚本简单。
-
-⚠️ **注意**：多余的 `local/` 层可能由 agent 操作失误产生（例如将 Hermes 的 `skills/local/` 目录结构错误地迁移到了 MCP 仓库）。遇到 `tools/list` 空返回且 `skills/` 下有分类子目录时，先确认这个分层是否有实际分类意义，再选方案 A 或 B。
 ```
+
+**为什么这是唯一正确解法**：分类目录（`back-end/`、`hermes-chores/`、`sway/`）是 mcp.skills 仓库**有意为之的真实分类**，不是历史遗留的多余层级。展平目录（`mv skills/local/* skills/`）会破坏这个结构、与远端仓库结构不一致，且丢失分类语义 —— 不要做。
+
+> **本机现状**：`hermes-chores.mcp/mcp-server.py` 的 `load_entries()` 已经是递归实现（`_scan`），可直接作为模板；`mcpSway-server.py` 的 `load_skills()` 仍是一级扫描，但它的 `skills/` 本身就是平铺结构，两种布局各自成立。
+
+⚠️ **注意**：若发现 `skills/` 下有**空的**分类目录（如 `skills/local/uxplay/` 里没有 `SKILL.md`），那多半是 agent 误建的多余层级 —— 递归扫描会正确地跳过它，不影响结果；确认无用后可删除该空目录。
 
 **诊断方法**：用 echo pipe 独立测试脚本（见 `references/stdio-empty-tools-debug.md`），不必依赖 LiteLLM 重启。先确认脚本本身的 `tools/list` 能返回数据，再排查 LiteLLM 侧问题。
 
