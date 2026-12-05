@@ -40,6 +40,10 @@ Measured from experiment (new conversation, Smart Search already enabled by defa
 
 ## Workflow
 
+**推荐路径：直接用 `scripts/extract_deepseek.py`**（见下方「Extracting Content with Python Script」）——
+它封装了下面全部 7 步，并输出干净 JSON 而非原始 HTML（省 token）。
+下面的手动步骤只在脚本不可用、或需要交互式调试 DOM 选择器时才用。
+
 ### 1. Navigate to DeepSeek
 
 Open `https://chat.deepseek.com/` in the browser. Wait for textarea to be present (`placeholder="Message DeepSeek"`).
@@ -108,17 +112,12 @@ For question "开源语音 AI 项目有哪些比较流行？请搜索后列出 3
 
 ## Common Pitfalls
 
-1. **React state not triggered** — `ta.value = '...'` won't work. Must use `Object.getOwnPropertyDescriptor(...).set.call(ta, value)` + dispatch `input`/`change`.
-
-2. **SPA navigation confusion** — "New chat" click on main page may redirect to last active conversation instead of creating new. Fix: navigate to `chat.deepseek.com/` fresh before sending.
-
-3. **Stale DOM cached** — Previous conversation data stays in DOM after navigation. Check `window.location.href` to confirm conversation ID is new.
-
-4. **Page takes time to load** — First navigation can take 5-10s. Don't type until `document.querySelector('textarea')` exists.
-
-5. **Send button disabled** — If `.ds-button--primary` has class `ds-button--disabled`, re-do Step 2 properly.
-
-6. **Message appended to old conversation** — If URL doesn't change after sending, navigate to `chat.deepseek.com/` first to reset.
+| 症状 | 根因 | 解法 |
+|---|---|---|
+| 发送按钮一直是 disabled | `ta.value = '...'` 不触发 React state | 用 `Object.getOwnPropertyDescriptor(...).set.call(ta, value)` + dispatch `input`/`change` |
+| 消息追加到旧会话 / URL 没变 | "New chat" 会跳到上一个活跃会话 | 先 navigate 到 `chat.deepseek.com/` 全新页面再发 |
+| 读到上一轮的回答 | SPA 导航后旧 DOM 仍在 | 确认 `window.location.href` 的会话 ID 是新的 |
+| 打字没反应 | 首次导航要 5-10s | 等 `document.querySelector('textarea')` 存在再操作 |
 
 ## Extracting Content with Python Script (Recommended)
 
