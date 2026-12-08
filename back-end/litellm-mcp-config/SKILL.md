@@ -4,7 +4,11 @@ title: LiteLLM MCP 服务配置
 description: 基于官方文档，在 LiteLLM Proxy 中配置自建 MCP 服务（HTTP/SSE/STDIO），包括认证、权限管理、REST API 调用和排错
 author: hermes
 source: https://docs.litellm.ai/docs/mcp
-tags: [litellm, mcp, llm, gateway, proxy, practical-case]
+version: 1.1.0
+metadata:
+  hermes:
+    tags: [litellm, mcp, llm, gateway, proxy, practical-case]
+    related_skills: [llm-gateway-routing-debug, llm-gateway-upgrade, llm-model-usage-audit]
 ---
 
 # LiteLLM MCP 服务配置

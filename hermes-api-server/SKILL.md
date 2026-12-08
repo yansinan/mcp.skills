@@ -1,8 +1,11 @@
 ---
 name: hermes-api-server
 title: Hermes Agent API Server 实战：Token 节约 + Session 复用
-category: local
-tags: [hermes, api, openai-compatible, runs, sessions, automation, mcp]
+version: 1.2.0
+metadata:
+  hermes:
+    tags: [hermes, api, openai-compatible, runs, sessions, automation, mcp]
+    related_skills: [hermes-agent, hermes-agent-skill-authoring, snapshot-sync-service]
 description: Hermes Agent API Server 端点手册 + Python 客户端库 + Token 节约策略。含 /v1/responses /v1/runs /api/sessions 三种 session 复用方案的实测对比、自适应轮询、跨机 agent 协作模板。
 source: /home/dr/.hermes/hermes-agent/website/docs/user-guide/features/api-server.md (v0.16.0); 实战 2026-06-24
 support_files:

@@ -6,6 +6,7 @@ version: 1.1.0
 metadata:
   hermes:
     tags: [tailscale, networking, routing, lan, icmp, troubleshooting]
+    related_skills: [tailscale-dns-resolution-failure, tailscale-remote-host-access]
 ---
 
 # Symptom

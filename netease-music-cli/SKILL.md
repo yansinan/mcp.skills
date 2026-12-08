@@ -61,26 +61,21 @@ ncm-cli config set privateKey <你的privateKey>
 
 ## 脚本中必须用绝对路径
 
-`ncm-cli` 的 shebang 是 `#!/usr/bin/env node`。waybar on-click 通过 `g_spawn_command_line_async` 直接 `execve`，**不走 shell**，子进程 PATH 通常不含 `~/.local/bin`，`env` 找不到 `node` 时返回 exit 127，又被 `2>/dev/null` 吞掉 → 上层脚本拿到空输出 → 误判成「无数据」→ 图标空白 / 按钮无响应。
+`ncm-cli` 的 shebang 是 `#!/usr/bin/env node`，而 waybar 的 on-click 直接 `execve` 不走 shell →
+PATH 里没有 `~/.local/bin` 时 `node` 找不到、exit 127 被 `2>/dev/null` 吞掉 → 上层拿到空输出 →
+误判「无数据」→ 图标空白/按钮无响应。**症状特征：终端里 `ncm-cli state` 正常，waybar 点按钮没反应。**
 
-**症状特征**：终端里 `ncm-cli state` 正常，waybar 点按钮无响应。
-
-**修复**：被 waybar 调用的脚本（`ncm-player`、`ncm-playlist`）开头：
+修复一行搞定，被 waybar 调用的脚本（`ncm-player`、`ncm-playlist`）开头：
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 NCM_CLI="$HOME/.local/bin/ncm-cli"   # 绝对路径，不是 "ncm-cli"
 ```
 
-Python 脚本：
+同理，**所有** ncm-* waybar 模块的 `exec` / `on-click` 都必须用绝对路径 `/home/dr/.local/bin/ncm-player`。
 
-```python
-import os
-os.environ["PATH"] = os.path.expanduser("~/.local/bin") + ":" + os.environ.get("PATH", "")
-NCM_CLI_PATH = os.path.expanduser("~/.local/bin/ncm-cli")
-```
-
-同理，**所有** ncm-* waybar 模块的 `exec` / `on-click` 中调用的命令都必须用绝对路径 `/home/dr/.local/bin/ncm-player`。
+> **根因详解、Python 写法、后台/服务里 `env: node: No such file` 的变体** →
+> `ncm-cli-setup` 技能的「常见坑」表（那是本主题的家）。本节只给调用侧的最小修复。
 
 ## 状态读取：ncm-player 是唯一入口
 

@@ -5,13 +5,11 @@ description: >-
   batch-restores user-modified bundled skills. Kept only so older references
   to this skill name still resolve. Use `reset-bundle-skills` instead.
 source: hermes
-tags:
-  - hermes
-  - skills
-  - bundled-skills
-  - restore
-  - batch
-  - deprecated
+version: 1.1.0
+metadata:
+  hermes:
+    tags: [hermes, skills, bundled-skills, restore, batch, deprecated]
+    related_skills: [reset-bundle-skills]
 ---
 
 # bundle-skill-restore-all — 已并入 `reset-bundle-skills`
