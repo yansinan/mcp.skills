@@ -1,6 +1,11 @@
 ---
 name: netease-music-cli
 description: "使用 ncm-cli 操作网易云音乐（播放/搜索/推荐歌单/红心/控制播放/歌词）。命令集是登录门控的——登录前只有播放控制，登录后解锁搜索/推荐/红心/歌单等全部功能。脚本里必须用绝对路径调用 ncm-cli，否则会因为 env node 找不到 node 而静默失败（exit 127 被吞掉）。本机唯一后端是 ncm-cli（npm @music163/ncm-cli），已安装版本 v0.1.6。"
+version: 1.1.0
+metadata:
+  hermes:
+    tags: [netease, ncm-cli, music, cli, login-gated, playback]
+    related_skills: [ncm-cli-setup, netease-music-assistant]
 ---
 
 # 网易云音乐 CLI（ncm-cli v0.1.6）
@@ -416,3 +421,8 @@ https://music.163.com/#/artist?id=<明文ID>
 ```
 
 2. **给用户举例时，使用「xxx」替代具体输入词**
+
+## 参考文档
+
+- `references/heart-watcher-auto-refill.md` — ncm-player 心动模式自动续播（heart-watcher 后台循环 + marker 文件控生命周期）
+- `references/mpris-title-fix.md` — MPRIS 歌名修正（force-media-title），修 mpv 直接播音频 URL 导致标题显示文件名

@@ -2,6 +2,10 @@
 name: tailscale-lan-routing-conflict
 description: |
   Diagnose and fix the symptom "Tailscale IP (100.x.x.x) ping 通 / LAN IP (192.168.x.x) ping 不通" on Tailscale nodes that share a LAN segment. Root cause is Tailscale's route table 52 hijacking the local LAN subnet, forcing ICMP replies through the tailscale0 TUN — Tailscale rewrites the reply's src IP to the Tailscale IP, so the peer's `ping <lan-ip>` sees a src mismatch and drops the reply.
+version: 1.1.0
+metadata:
+  hermes:
+    tags: [tailscale, networking, routing, lan, icmp, troubleshooting]
 ---
 
 # Symptom

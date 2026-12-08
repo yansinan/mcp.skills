@@ -8,6 +8,11 @@ description: >
    - 消息中含"网易云"或"云音乐"
    - 用户想听歌、要歌单推荐、找某类型音乐
    - 用户想分析自己的音乐偏好或红心记录
+version: 1.1.0
+metadata:
+  hermes:
+    tags: [netease, music, assistant, recommendation, ncm-cli, playlist]
+    related_skills: [netease-music-cli, ncm-cli-setup]
 ---
 
 # 网易云音乐助手

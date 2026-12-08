@@ -1,6 +1,11 @@
 ---
 name: ncm-cli-setup
 description: "安装和配置网易云音乐 CLI 工具栈（ncm-cli + ncm-player + mpv-mpris）：systemd --user daemon、waybar 集成（CSS 状态类路由、登录门控、5 个模块字段表）、常见坑速查表"
+version: 1.1.0
+metadata:
+  hermes:
+    tags: [netease, ncm-cli, music, waybar, systemd, mpv, setup]
+    related_skills: [netease-music-cli, netease-music-assistant, sway-daemon-persistence]
 ---
 
 # 网易云音乐 CLI 工具栈
@@ -728,6 +733,8 @@ cat /tmp/ncm-state.json             # 应有最新状态
 
 - `references/login-gated-commands.md` — 登录后解锁的全部命令与 JSON 响应格式
 - `references/event-driven-cache-architecture-2026-06-24.md` — v3 事件驱动缓存架构细节
+- `references/ncm-cli-backend.md` — 为什么选 ncm-cli 而非 api-enhanced（QR 登录返 800 而非 803 的稳定性问题）
+- `references/ncm-go-binary.md` — `~/.local/bin/ncm` Go 二进制来源（Davied-H/ncm-cli v0.2.1）与安装方式
 - `templates/ncm-player.sh` — 调度器初始脚手架（已落后于部署版本 `~/.local/bin/ncm-player`）
 - `templates/ncm-state-daemon.service` — unit 模板（注意其中的 `PrivateTmp=true` 必须去掉）
 - `scripts/install_mpv.py` — mpv 安装脚本

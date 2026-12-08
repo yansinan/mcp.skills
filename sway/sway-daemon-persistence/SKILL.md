@@ -1,6 +1,11 @@
 ---
 name: sway-daemon-persistence
 description: "Sway 组件持久化方案 — 用 systemd --user 守护 swayidle/sway-session 等进程，绑定其生命周期到 graphical-session.target，解决 crash 后不重启、sway 退出后进程孤立、exec_always 进程堆积三个问题"
+version: 1.1.0
+metadata:
+  hermes:
+    tags: [sway, systemd, user-services, swayidle, graphical-session, process-lifecycle]
+    related_skills: [sway-exec-always-safety, waybar-headroom-stats]
 ---
 
 # Sway 组件持久化方案
@@ -344,6 +349,7 @@ grep -E "mark|screensaver|suspend|跳过"
 此技能目录下另有以下参考文件（`references/` 目录），覆盖本次 session 中的具体场景：
 
 - `swayidle-1.9-blockinhibited-bug.md` — swayidle 1.9.0 BlockInhibited DBus 错误及 `before-sleep true` 修复
+- `ncm-watch-pattern.md` — ncm-watch：sway 退出检测 + 服务生命周期（`$SWAYSOCK` 轮询 watcher 模式）
 - `sway-version-upgrade-pitfalls.md` — sid 源临时升级 sway/swayidle 的步骤与 dpkg conffile 处理
 - `swayidle-wrapper-default-daemon-pitfall.md` — swayidle fork 出的 sh+python 陷入 main loop 的陷阱
 - `swayidle-parse-command-argv0-bug.md` — swayidle 命令解析 argv0 bug
