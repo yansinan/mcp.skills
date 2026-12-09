@@ -1,6 +1,6 @@
 ---
 name: waybar-headroom-stats
-description: "Headroom 代理统计 — Waybar 状态栏模块，展示 http://serverhome/litellm/headroom/stats 的使用情况，tooltip 含详细模型/Token/缓存信息"
+description: "Show Headroom proxy statistics in Waybar."
 version: 1.0.0
 author: Hermes Agent
 platforms: [linux]

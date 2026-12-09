@@ -146,6 +146,36 @@ adapter 注释（line 635-637）原文：
 ## 6. 容易踩的坑
 
 - **shell 嵌套引号**：在 ssh 内嵌 curl 的双引号 + json body 双引号，bash 解析会爆。用 `execute_code` (Python) 跑子进程最稳。
-- **minimax reasoning 模型 token 消耗大**：`max_output_tokens=100` 不够，至少 500+。
+- **minimax reasoning 模型 token 消耗大**：`max_tokens=100` 不够，至少 500+。
 - **跨机测时不要在 server 上 curl localhost**：根本测不到网络。
 - **改 base_url 后两边都要改**：LiteLLM 反代路径要对应，Hermes config 也要对应。
+
+## 7. 健康检查：`/health` 是慢的全量探针，不是 liveness
+
+LiteLLM 三个 health 端点的语义完全不同，**拿 `/health` 做存活探测会把健康服务误判成卡死**：
+
+| 端点 | 做什么 | 实测（138 个模型部署） |
+|---|---|---|
+| `/health/liveliness` | 纯存活，不探测上游 | **10–20 ms** |
+| `/health/readiness` | 就绪检查 | **10–20 ms** |
+| `/health` | **逐个探测所有模型部署** | **10 s，偶尔 40 s+** |
+
+**规则**：定时器、维护脚本、容器 healthcheck 一律用 `/health/liveliness`；只有
+确实要验证「每个上游模型还活着吗」时才用 `/health`。
+
+**排查时先消除语义差异再怪 nginx**：若「直连 4000 快、经 nginx 慢」，先用
+**同一个 key + 同一个端点** 在两边各打一次。`/health` 直连没带 key 会快速 401，
+经 nginx 注入了 key 就会真的去跑全量探测 —— 这个 401/200 的差异看起来像
+「nginx 把它拖慢了」，实际是**请求根本没在做同一件事**。
+
+nginx 的 `location /litellm/hermes/ { proxy_pass http://litellm:4000/; }` 中，
+尾部 `/` 会**有意剥掉 `/litellm/hermes/` 前缀**，配合 nginx 注入 `Authorization`。
+这是路径式发布的设计，不是 bug；不要因为剥前缀就改配置。
+
+**取 master key 用容器实际环境，不要用脆弱的 sed 解析 `.env`**：
+
+```bash
+ssh serverhome 'docker exec litellm printenv LITELLM_MASTER_KEY'
+```
+
+`.env` 的引号/转义解析很容易截断 key，得到「Invalid API key」的假故障。

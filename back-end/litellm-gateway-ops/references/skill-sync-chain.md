@@ -78,6 +78,15 @@ curl -s -X POST http://127.0.0.1:4000/mcp-rest/tools/call \
 | 拉完多出几个已删技能 | X1 提交时漏了删除，远端还跟踪着 | 在 X1 `git ls-tree -d HEAD back-end/` 看远端还有哪些 |
 | 一条命令里既有新增又有 rename | git 自动识别为重命名（R100），属正常 | 看 `git diff --cached --name-status` 的 R 行 |
 | mcpChores 工具数突然少很多 | 有人 `git add -A` 提交了批量删除 | 立即 `git revert`，见上方禁止事项 |
+| 合并出新技能后，旧技能仍出现在工具列表 | 旧目录在远端仓库**仍被跟踪**，本地的 `D` 状态不属于本次提交 | 确认内容已并入后，单独 `git add -A <old-skill-path>` 提交一次删除 |
+
+**删除旧技能要单独确认远端状态。** 本地 `git status` 里的 `D` 可能早就有（curator 移走留下的），不属于本次改动；若只 `git add` 了新路径，远端仍然跟踪旧目录，serverhome 拉下来后旧技能继续注册。先查远端：
+
+```bash
+git ls-tree -d --name-only HEAD back-end/     # 远端 back-end 下实际有哪些
+```
+
+发现已并入但未删的名字，再 `git add -A back-end/<old-name>` 单独提交。
 
 ## 子模块落后是常态
 

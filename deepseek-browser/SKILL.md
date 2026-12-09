@@ -1,6 +1,6 @@
 ---
 name: deepseek-browser
-description: "Use when you need DeepSeek's web-based Smart Search via CDP browser. Best for retrieving up-to-date information with source links, searching the web and synthesizing answers, getting cited references. Not for simple queries or bulk requests."
+description: "Search the live web through DeepSeek with cited sources."
 version: 1.0.0
 author: Hermes Agent
 license: MIT
@@ -38,60 +38,21 @@ Measured from experiment (new conversation, Smart Search already enabled by defa
 
 **Optimal wait: 6 seconds.** HTML delta ~23KB. Max fallback: poll every 2s up to 30s.
 
-## Workflow
+## Canonical workflow
 
-**推荐路径：直接用 `scripts/extract_deepseek.py`**（见下方「Extracting Content with Python Script」）——
-它封装了下面全部 7 步，并输出干净 JSON 而非原始 HTML（省 token）。
-下面的手动步骤只在脚本不可用、或需要交互式调试 DOM 选择器时才用。
+1. Open `https://chat.deepseek.com/` and wait for the message textarea.
+2. Send the question with the native input-value setter plus `input`/`change` events; direct `.value` assignment does not update React state.
+3. Run the companion extractor from this skill directory:
+   ```bash
+   python3 scripts/extract_deepseek.py --pretty
+   # or target a known conversation:
+   python3 scripts/extract_deepseek.py --url https://chat.deepseek.com/a/chat/s/<uuid>
+   ```
+4. Verify `conversation_url` changed, `answer_text` is non-empty, and `source_links` excludes `deepseek.com`. Use `web_extract` on source links when full-page verification is needed.
 
-### 1. Navigate to DeepSeek
+## Manual fallback
 
-Open `https://chat.deepseek.com/` in the browser. Wait for textarea to be present (`placeholder="Message DeepSeek"`).
-
-### 2. Type the question
-
-React SPA — `.value` assignment alone won't trigger state. Use **native input value setter**:
-
-```js
-var ta = document.querySelector('textarea');
-var setter = Object.getOwnPropertyDescriptor(
-  window.HTMLTextAreaElement.prototype, 'value'
-).set;
-setter.call(ta, '<QUESTION>');
-ta.dispatchEvent(new Event('input', {bubbles: true}));
-ta.dispatchEvent(new Event('change', {bubbles: true}));
-```
-
-### 3. Send
-
-```js
-document.querySelector('.ds-button--primary').click();
-```
-
-Button is disabled until Step 2 correctly triggers React state.
-
-### 4. Wait
-
-`sleep 6` or poll every 2s (max 30s). Stop early when `html.indexOf('Read') >= 0 && html.indexOf('ds-assistant-message') >= 0`.
-
-### 5. Extract answer text
-
-```js
-var answer = document.querySelectorAll('.ds-markdown');
-// answer[0].textContent contains the full structured response
-```
-
-### 6. Extract source links (THE MOST VALUABLE OUTPUT)
-
-```js
-var links = document.querySelectorAll('a[href^="http"]');
-// Filter out deepseek.com domains:
-Array.from(links).filter(a => a.href.indexOf('deepseek.com') === -1).map(a => a.href)
-```
-
-### 7. (Optional) Verify links
-
-Use `web_extract` on the extracted links to read full source pages.
+Only when the extractor is unavailable: poll every 2 seconds up to 30 seconds until `.ds-markdown` appears, then extract its text and external `a[href^="http"]` links. Keep the native-setter send pattern; never assign `.value` directly.
 
 ## What Smart Search Returns
 

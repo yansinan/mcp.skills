@@ -1,6 +1,6 @@
 ---
 name: ncm-cli-setup
-description: "安装和配置网易云音乐 CLI 工具栈（ncm-cli + ncm-player + mpv-mpris）：systemd --user daemon、waybar 集成（CSS 状态类路由、登录门控、5 个模块字段表）、常见坑速查表"
+description: "Install and operate the NetEase Music CLI stack."
 version: 1.1.0
 metadata:
   hermes:
@@ -133,7 +133,7 @@ foot -a ncm-login -W 80x24 -H /home/dr/.local/bin/ncm-player login
 ```bash
 login)
     cleanup_login() {
-        pkill -f 'ncm-cli.*login' 2>/dev/null || true  # 杀残留子进程
+        for pid in $(pgrep -f '[n]cm-cli.*login' 2>/dev/null); do kill "$pid" 2>/dev/null || true; done  # 按 PID 杀残留子进程，禁用 pkill -f
         rm -f "$STATE_DIR/qr.png"                       # 删二维码文件
     }
     trap 'cleanup_login; exit 1' INT TERM                # Ctrl-C / TERM
@@ -659,7 +659,7 @@ mpv-mpris 0.7.1 有 C 源码级 bug：PlaybackStatus 始终返回 "Stopped"，wa
 | waybar 点按钮无响应、图标空白，但终端里 ncm-cli 正常 | waybar 用 `g_spawn_command_line_async` 直接 `execve`，不走 shell；子进程 PATH 不含 `~/.local/bin`，而 ncm-cli 的 shebang 是 `#!/usr/bin/env node`，找不到 `node` 时 exit 127 被 `2>/dev/null` 吞掉 | 被 waybar 调用的脚本顶部加 `export PATH="$HOME/.local/bin:$PATH"`；`NCM_CLI="$HOME/.local/bin/ncm-cli"` 用绝对路径；Python 脚本里 `os.environ["PATH"] = os.path.expanduser("~/.local/bin") + ":" + os.environ.get("PATH","")` |
 | 后台进程/服务里报 `ncm-cli: command not found` 或 `env: node: No such file or directory` | ncm-cli 装在 Hermes Agent 的 Node（`/home/dr/.hermes/node/bin/`）下，后台 shell 的 PATH 不含它 | `PATH="/home/dr/.hermes/node/bin:$PATH" ncm-cli login --background`；或 `/home/dr/.hermes/node/bin/node /home/dr/.hermes/node/lib/node_modules/@music163/ncm-cli/dist/index.js login --background`。`~/.local/bin/ncm-cli` 已是指向 Hermes Node 的 symlink |
 | 歌名/用户名含 `'`（"Don't Stop Me Now"、"It's My Life"）时 python 解析失败，mpv 标题设置和当前曲目写入静默失败 | bash 里嵌 `python3 -c "..."` 时单引号提前闭合 | 动态值一律用环境变量传（见下方模板）；静态 shell 部分用单引号包；复杂逻辑提到外部 .py 文件 |
-| 登录中断后残留 ncm-cli 孤儿进程 | `ncm-cli login --background` 起持久轮询子进程，任一退出路径没清理 | login case 里定义 `cleanup_login`（`pkill -f 'ncm-cli.*login'` + `rm -f "$STATE_DIR/qr.png"`），`trap 'cleanup_login; exit 1' INT TERM`，每个 exit 前都调 |
+| 登录中断后残留 ncm-cli 孤儿进程 | `ncm-cli login --background` 起持久轮询子进程，任一退出路径没清理 | login case 里定义 `cleanup_login`（`pgrep -f '[n]cm-cli.*login'` 取 PID 后逐个 `kill` + `rm -f "$STATE_DIR/qr.png"`），`trap 'cleanup_login; exit 1' INT TERM`，每个 exit 前都调；禁用 `pkill -f` |
 | waybar 所有 ncm 模块突然同时消失 | daemon 因 `set -euo pipefail` 遇一条失败子命令静默退出（无日志无报错） | 所有可能失败的命令用 `|| true` / `\|\| state="fallback"` 包裹；python 读写用 `2>/dev/null \|\| true`；先 `pgrep -a -f "ncm-player daemon"` 判断 daemon 是否存活，再 `bash ~/.local/bin/ncm-player daemon` 前台跑看报错 |
 | daemon 退出后 waybar 读不到状态 | daemon 的 trap 里 `rm -f /tmp/ncm-state.json` | trap 只退出不删文件：`trap 'exit 0' TERM INT` |
 | daemon 服务秒退 / waybar 读不到状态 | unit 里设了 `PrivateTmp=true`，daemon 写的 `/tmp/ncm-state.json` 落在私有命名空间 | 去掉 `PrivateTmp=true`（含 `templates/ncm-state-daemon.service` 模板里的那一行） |

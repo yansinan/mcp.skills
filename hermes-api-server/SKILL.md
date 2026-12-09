@@ -6,7 +6,7 @@ metadata:
   hermes:
     tags: [hermes, api, openai-compatible, runs, sessions, automation, mcp]
     related_skills: [hermes-agent, hermes-agent-skill-authoring, snapshot-sync-service]
-description: Hermes Agent API Server 端点手册 + Python 客户端库 + Token 节约策略。含 /v1/responses /v1/runs /api/sessions 三种 session 复用方案的实测对比、自适应轮询、跨机 agent 协作模板。
+description: Call Hermes API with token-efficient session reuse.
 source: /home/dr/.hermes/hermes-agent/website/docs/user-guide/features/api-server.md (v0.16.0); 实战 2026-06-24
 support_files:
   - scripts/hermes_api_client.py — 完整 Python 客户端
@@ -298,7 +298,7 @@ HermesClient(url, key, session_title_prefix="")
 
 ```bash
 # 默认 target = x1tablet:8643
-cd /home/dr/.hermes/skills/local/hermes-api-server/scripts/
+cd /home/dr/.hermes/skills/local_share/hermes-api-server/scripts/
 # key 从环境变量取，不要硬编码进文档（公网仓库会被看到）
 export HERMES_API_KEY="$(grep -m1 '^API_SERVER_KEY=' ~/.hermes/.env | cut -d= -f2-)"
 python3 -c "

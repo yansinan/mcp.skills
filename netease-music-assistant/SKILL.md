@@ -1,13 +1,8 @@
 ---
 name: netease-music-assistant
-description: >
-   网易云音乐智能助手，以模型判断为核心，通过 ncm-cli (npm v0.1.6, 登录后全功能) 执行所有操作。
-   核心能力：分析用户红心歌单偏好画像、制定多关键词搜索策略、智能推荐歌单/专辑/单曲（含两层推荐说明）、播放控制（播放/暂停/下一首/音量/队列）、管理定时推送调度、通过 OpenClaw 向飞书等 IM 渠道推送推荐结果、创建并写入歌单。
-
-   触发时机（满足任意一条即激活）：
-   - 消息中含"网易云"或"云音乐"
-   - 用户想听歌、要歌单推荐、找某类型音乐
-   - 用户想分析自己的音乐偏好或红心记录
+description: >-
+  Recommend and control NetEase Music from user preferences. Use ncm-cli for
+  search, playback, playlists, and scheduled recommendations.
 version: 1.1.0
 metadata:
   hermes:
@@ -57,7 +52,7 @@ metadata:
 - **播放控制**：`ncm-cli pause / resume / next / prev`
 - **每日推荐**：`ncm-cli recommend daily --output json`
 - **心动模式**：`ncm-cli recommend heartbeat --playlistId <enc_id> --count 20 --output json`
-- **红心歌曲**：`ncm-cli song like --id <32位hex>`
+- **红心歌曲**：`ncm-cli song like --songId <32位hex>`
 - **歌单列表**：`ncm-cli playlist collected --output json`
 - **用户红心歌单**：`ncm-cli user favorite --output json`
 
@@ -278,12 +273,12 @@ https://music.163.com/#/artist?id=<明文ID>
 
 ```
 # 创建歌单 → 获取歌单加密ID
-ncm-cli playlist create --name "歌单名" --output json
+ncm-cli playlist create --playlistName "歌单名" --output json
 # 从返回的 id 字段取加密ID
-# 添加歌曲到歌单
-ncm-cli playlist add --id <歌单加密ID> --songIds <歌曲加密ID1,歌曲加密ID2,...>
+# 添加歌曲到歌单（songIdList 是 JSON 数组字符串）
+ncm-cli playlist add --playlistId <歌单加密ID> --songIdList '["<歌曲加密ID1>","<歌曲加密ID2>"]'
 # 验证 trackCount 确认写入成功
-ncm-cli playlist get --id <歌单加密ID> --output json
+ncm-cli playlist get --playlistId <歌单加密ID> --output json
 # 在推荐输出中附上歌单链接（用明文 originalId）
 ```
 

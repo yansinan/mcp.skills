@@ -119,7 +119,9 @@ mcp_servers:
 
   独立容器那条路绕开整条 stdio 链路（`LITELLM_ENABLE_MCP_STDIO`、ABI 匹配的 venv 见下方 0b、命名卷、shebang），代价是多一个长期进程。**只要脚本能写成零新依赖，stdio 更省**——用户对资源占用敏感时优先这条路。
 
-  重写官方 stdio 包时只照搬它的 REST 调用（endpoint、payload 字段、鉴权头），不要照搬它的 SDK 依赖；官方包的价值是告诉你「打哪个接口」，不是让你把它整个装进来。
+  **确定要加容器时，接进既有的内部网络，不映射主机端口**：用 `--network <既有网络>` 加入，再由服务间用容器名（如 `http://<svc>:8000/mcp`）互访。不加 `-p` —— 这些是内部组件，暴露到主机端口只是多一个攻击面和一份端口管理。外部访问由 nginx 统一代理。
+
+  写重写官方 stdio 包时只照搬它的 REST 调用（endpoint、payload 字段、鉴权头），不要照搬它的 SDK 依赖；官方包的价值是告诉你「打哪个接口」，不是让你把它整个装进来。
 
 ### STDIO Server（本地进程）
 
@@ -753,7 +755,7 @@ open(dst, "w", encoding="utf-8").write(re.sub(r"\$\{([A-Z0-9_]+)\}", sub, text))
 **验证顺序**（跳过任一步都会返工）：
 1. `docker exec <c> python3 -c "import yaml;print(yaml.safe_load(open('/app/config.yaml'))['mcp_servers'])"` —— 确认落盘的是具体值，不是占位符。
 2. `GET /mcp-rest/tools/list` —— 工具数 > 0。
-3. 真调一次工具，**确认返回的是业务错误而不是 `forbidden`/`timeout`/`401`**。业务错误（如配额上限 `2056-已达到 Token Plan 用量上限`）说明整条链路已通，剩下的是账户问题。
+3. 真调一次工具，**确认返回的是业务错误而不是 `forbidden`/`timeout`/`401`**。业务错误（如配额上限 `2056-已达到 Token Plan 用量上限`；用户当前为 M Plan，API 文案沿用旧称）说明整条链路已通，剩下的是账户问题。
 
 ### 0b. STDIO 服务的 venv 必须用容器自己的 Python 建
 
@@ -919,6 +921,7 @@ x-mcp-debug-server-auth-type: oauth2
 | `400 missing_parameter` | 缺少 `server_id` | 调用 tools/call 时传 `server_id` |
 | `500` | `arguments: null` | 用 `arguments: {}` 或省略字段 |
 | `403 tool_server_mismatch` | 工具名和 server_id 不匹配 | 确认工具属于正确的服务器 |
+| `403 The key is not allowed to access the requested MCP servers: <name>/mcp` | **权限层**，不是链路故障：key 的 `object_permission.mcp_servers` 白名单里没有这个新注册的 server | 用 `/key/generate` 带上 `object_permission.mcp_servers` 重新签发 key；或直接在容器内直连上游验证链路本身通不通 |
 | `404 server_not_found` | server_id 无效 | 先 `GET /v1/mcp/server` 确认 ID |
 | `429 Too Many Requests` | 超出该 MCP 服务器的速率限制 | 检查 `mcp_rpm_limit` 配置或等待窗口重置 |
 

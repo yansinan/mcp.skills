@@ -1,0 +1,117 @@
+# Fallback 链的嵌套语义、组别名改名，以及怎么在不碰生产配置的前提下验证
+
+三件事：`router_settings.fallbacks` 的链怎么走、组名怎么安全地改、以及怎么用隔离实验证明链的语义。
+
+## 链是**可以嵌套**的
+
+一个 fallback 目标自己失败时，路由器会解析**那个目标自己的链**继续往下走。所以分层写法有效：
+
+```yaml
+router_settings:
+  fallbacks:
+    - cheep: [stepfun]              # cheep 的第一跳是 stepfun
+    - stepfun: [deepseek-v4-flash]  # stepfun 自己失败时接 deepseek
+```
+
+不必把 `deepseek-v4-flash` 在 `cheep` 的链里重复列一遍。
+
+**平铺写法更直观，且不依赖嵌套语义** —— `cheep: [stepfun, deepseek-v4-flash]` 一步到位。两种写法**不要混用**：同一组要么自己列全，要么只指一跳。
+
+嵌套的代价：`stepfun` 的链是**全局的**。给它配了链之后，任何**直接**请求 `stepfun` 的调用（不只是从 `cheep` 过来的）失败时也会降到 `deepseek`。这通常是想要的（单用一个组也不该硬失败），但如果你要求 stepfun 请求必须硬失败，就用平铺写法。
+
+### 链的匹配规则
+
+按 `get_fallback_model_group` 的顺序解析：**精确匹配 → 去掉前缀的匹配 → 带 provider 前缀的匹配 → 通配 `*`**。
+
+`*` 通配只在**所有**具体组都没命中时才生效 —— 所以一个 catch-all 不会遮蔽后面某个组自己的链。
+
+`get_fallback_model_group_for_lookup_groups` 按「查找组」的顺序取第一条**具体链**：查找组依次是「预路由钩子选中的组 → 实际路由到的组 → 请求里写的组 → 请求原本要用的组」。所以同一份配置下，不同入口可能解析出不同的链。
+
+### 分层改 fallback 的正确顺序
+
+1. 先给**中间组**配好它自己的链（`stepfun: [...]`）
+2. 再把**上游组**的链改成只指一跳（`cheep: [stepfun]`）
+3. 验证：`GET /fallback/<group>` 读的是**路由器实际生效**的链，不是你写的文件
+
+```bash
+curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:4000/fallback/cheep
+# {"model":"cheep","fallback_models":["stepfun","deepseek-v4-flash","free"],"fallback_type":"general"}
+```
+
+## 组改名用 `model_group_alias`，不要新建组
+
+想把一个组换个拼写（`cheep` → `cheap`）同时保持旧名可用，**不要**用 `/model/new` 建一个同 upstream 的新组 —— 那会变成**两批 deployment 被路由器负载均衡**，每次请求在两者间随机（行为不一致时表现为「时好时坏」）。也不要去动 `model_name`（那是与所有调用方、fallback 规则的契约）。
+
+官方机制是 `router_settings.model_group_alias`：
+
+```yaml
+router_settings:
+  model_group_alias:
+    cheap: cheep                 # 简单形式
+    # cheap: {model: cheep, hidden: true}   # 带隐藏选项
+```
+
+- `cheap` 解析到 `cheep` 组，**共享同一批 deployment、同一条 fallback 链**，旧名 `cheep` 照常工作。
+- 两种写法都支持：`{"alias": "target"}` 与 `{"alias": {"model": "target", "hidden": true}}`（`resolve_model_group_alias`）。`hidden` 用于把别名从 `/v1/models` 列表里藏起来。
+- **别名也参与 fallback 键匹配**：`names = {*model_names, *self.model_group_alias, *bare}` —— 键写成别名同样命中。
+- 畸形条目必须容忍而不能抛错：映射可能来自 key/team 行而非已校验的 config，一个坏值不该让请求中途炸掉。
+
+**别忘了调用方**：网关认得 `cheap` 不等于调用方认得。Hermes 之类的调用方有自己的模型白名单，别名必须也登记进去，否则调用方拒绝这个模型名。
+
+## 隔离实验：不动生产配置就验证链的语义
+
+**请求体里的 `fallbacks` 会「替换」路由器的链**（不是追加）：
+
+```python
+fallbacks: Final = request.get("fallbacks", walked["fallbacks"])
+```
+
+这给了两个杠杆：可以在单次请求里指定任意链形状，也可以**不碰** `config.yaml` 就测。
+
+配合一个「必然失败」的临时组（`api_base` 指向没人监听的端口 → 连接错误），就能跑出平铺 / 嵌套 / 对照三组矩阵：
+
+| 实验 | 请求级 fallbacks | 期望 |
+|---|---|---|
+| A 平铺 | `[{fail: [fail2, good]}]` | 命中 `good` |
+| B 嵌套 | `[{fail: [fail2]}, {fail2: [good]}]` | 命中 `good`（若嵌套成立） |
+| C 对照 | `[{fail: [fail2]}]`（`fail2` 无链） | **失败**，证明 A/B 不是巧合 |
+
+**C 是关键**：没有它，B 命中 `good` 也可能只是巧合。有了 C，结论才站得住。
+
+```python
+# 临时组：必然失败
+POST /model/new {"model_name":"zz_fail","litellm_params":{
+    "model":"openai/deepseek-flash","api_base":"http://127.0.0.1:9/v1","api_key":"dummy"}}
+
+# 每次请求带请求级 fallbacks
+POST /v1/chat/completions {"model":"zz_fail", "messages":[...],
+    "fallbacks":[{"zz_fail":["zz_fail2","deepseek-v4-flash"]}]}
+```
+
+现成探针：`scripts/routing-fallback-chain-probe.py`（自带临时组的建/删，不需要手写）。
+
+### 清理：删临时组要 UUID，不是名字
+
+`/model/delete` 收的是 `model_info.id`（UUID），**不是 model_name**：
+
+```bash
+# 先从 /model/info 取 id
+GET /model/info   -> data[].model_info.id
+# 再删
+POST /model/delete {"id": "106c0e59-b1f5-4600-9db9-dd2c29739d96"}
+```
+
+传名字会得到 `400 Model with id=<name> not found in db` —— 看着像组不存在，其实是参数形态不对。
+
+## 车队拓扑：自建容器只走内部网络
+
+在这个 Docker 车队里给服务加容器时，**接进既有的 `nginxNet`，不映射主机端口**，只用网络内的 DNS 名互相访问：
+
+```bash
+docker run -d --name <svc> --network nginxNet --restart unless-stopped <image>
+# LiteLLM 侧引用：http://<svc>:8000/mcp
+```
+
+不映射 `-p` 端口：这些容器是内部组件，暴露到主机端口只会多一个攻击面和一份端口管理负担。外部要访问就由 nginx 统一代理。
+
+（但如果 stdio 脚本能写成零新依赖，**优先不加容器** —— 见 `references/mcp-body.md`。少一个常驻进程就是少一份维护。）

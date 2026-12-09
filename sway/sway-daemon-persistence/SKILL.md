@@ -1,6 +1,6 @@
 ---
 name: sway-daemon-persistence
-description: "Sway 组件持久化方案 — 用 systemd --user 守护 swayidle/sway-session 等进程，绑定其生命周期到 graphical-session.target，解决 crash 后不重启、sway 退出后进程孤立、exec_always 进程堆积三个问题"
+description: "Keep Sway session services alive and stop them on exit."
 version: 1.1.0
 metadata:
   hermes:
@@ -9,6 +9,13 @@ metadata:
 ---
 
 # Sway 组件持久化方案
+
+## When to Use
+
+- swayidle / sway-session / 屏保 / 任何 sway 会话内后台组件需要“sway 退出就停、crash 就重启”时
+- 修改 `~/.config/swayidle/config`（timeout/resume 规则、时间窗口门控、屏保、待机）时
+- swayidle “不触发”类排查（进程/引号/SWAYSOCK/日志缓冲/子进程卡死）
+- 任何 `exec` vs `exec_always` vs systemd --user 的启动方式选型
 
 ## 问题
 
@@ -207,16 +214,18 @@ timeout 60 '~/Scripts/sway-session --mark-idle' resume '~/Scripts/sway-session -
 - **屏保配置简化 (kiosk, 无 profile)** — `references/screensaver-kiosk-config.md` — Chrome kiosk 屏保方案，简化自 helix 验证通过的做法
 **Trixie ↔ Sid 版本升级坑矩阵（sway 1.10.1↔1.12 / swayidle 1.8↔1.9）**：见 `references/sway-version-upgrade-pitfalls.md` —— 配套 IPC 兼容性（BlockInhibited）、dpkg conffile 解决配方、内存陈旧二进制检测、孤儿进程清理、XDG_RUNTIME_DIR 下 marker 路径、完整升级+验证 workflow。
 
-一个经过实战检验的完整配置（4 个 timeout + 2 个 resume 配对）：
+一个经过实战检验的完整配置（现行，全部收敛到单一入口脚本）：
 
 ```
 ~/.config/swayidle/config
 
-timeout 60    → --mark-idle / --mark-active       # idle 标记, 供 sway-session daemon
-timeout 600    → --screen-off / --screen-on         # 关/开 Philips 4K 外屏 (10 分钟)
-timeout 3600  → sway-screensaver-day.sh / close    # 白天 6-22: 浏览器全屏屏保
-timeout 3600  → systemctl suspend -i                 # 夜晚 22-6: s2idle (用户级，无 sudo)
+timeout 60    '~/Scripts/sway-session --mark-idle'            resume '~/Scripts/sway-session --mark-active'
+timeout 600   '~/Scripts/sway-session --screen-off-internal'  resume '~/Scripts/sway-session --screen-on-internal'   # 关/开内置 eDP-1
+timeout 600   '~/Scripts/sway-session --screensaver-day'      resume '~/Scripts/sway-session --screensaver-close'    # 白天窗口 → 浏览器屏保
+timeout 12600 '~/Scripts/sway-session --suspend-if-night'     # 3.5h 无活动 + 夜间窗口 → s2idle
 ```
+
+**用户偏好（必守）**：所有 idle 行为收敛到**一个入口脚本**（sway-session.py）的子命令，用参数区分行为；**不要**为单个行为新写独立 .sh。原因：swayidle 每行只允许单 token，散落多脚本会让"改一处"变成多处不同步；统一入口也便于 systemd 守护和日志集中。窗口判定、屏保开关、DPMS、suspend 都应是同一脚本的子命令。
 
 ### 白天浏览器屏保
 
@@ -281,6 +290,10 @@ fi
 - hour=6 → `>= 6` → 白天 → 屏保
 - hour=21 → `< 22` → 白天 → 屏保
 - hour=22 → `>= 22` → 夜间 → s2idle
+
+**半点边界（如 02:30）必须用分钟制**：`m = tm_hour*60 + tm_min; night = m >= 22*60 or m < 2*60+30`。小时整数比较表达不了半分界。shell 版注意 Bash 前导零按八进制解析：`date +%H` 返回 `08` 时 `$((08*60))` 报 `value too great for base`，必须 `$((10#$(date +%H)*60 + 10#$(date +%M)))`；Python `time.localtime()` 无此坑。
+
+**⚠️ timeout 是一次性触发，不是周期检查**：ext-idle-notification 每段 idle 只触发一次，必须等用户重新活动才重新武装。所以“timeout N + 窗口判断”的真实语义是“**最后活动时间 + N 必须落在窗口内**才执行”；触发点落在窗口外 → 该次 skip，且当晚**不会再重试**。不要用“现在几点在不在窗口内”直觉推理，要算触发点。触发点算术表 + 验证流程：见 `references/time-window-idle-policy.md`。
 
 ### systemctl --user restart 可能 hang
 
@@ -357,6 +370,7 @@ grep -E "mark|screensaver|suspend|跳过"
 - `swayidle-config-edit-recovery.md` — config 编辑后恢复流程（清理孤立进程、重启验证）
 - `idle-not-triggering-diagnosis.md` — idle 不触发的系统性诊断工作流（7 步清单含引号/SWAYSOCK/before-sleep 检查）
 - `cgroup-cleanup-restart-storm.md` — `ExecStopPost=cgroup_cleanup` + `Restart=always` 风暴模式（hermes-gateway 697 次重启案例 + 修复决策树）
+- `time-window-idle-policy.md` — 时间窗口门控 idle 策略：timeout 一次性触发语义、触发点算术表、半点边界（02:30）实现与八进制陷阱、改窗口安全验证流程
 
 ## 边界情况
 
@@ -558,6 +572,22 @@ journalctl --user -u <service>.service -n 200 --no-pager | grep -E 'Killing proc
 
 详见 `references/cgroup-cleanup-restart-storm.md`（含 hermes-gateway 完整诊断链、`ExecStopPost=cgroup_cleanup.py` 模式溯源、修复决策树）。
 
+### 13. timeout 命令的 Python 日志在 journald 下丢失 → 误判“没触发”
+
+Python 的 print 到管道（journald）是**块缓冲**。如果命令 print 后紧接着 `systemctl suspend` 挂起系统，缓冲区未 flush，journald 里**看不到这一行**——排查时很容易误判为“这个 timeout 根本没跑”。
+
+**修复**：入口 `main()` 里加 `sys.stdout.reconfigure(line_buffering=True)`。shell 脚本（逐行 echo）不受影响。诊断时若“同组的其他命令都有日志、只有 suspend 那条没有”，先怀疑缓冲而不是没触发——用 `systemctl suspend` 前后各打一行 + 检查 `/sys/power/suspend_stats/success` 计数验证是否真的睡过。
+
+### 14. -w 模式下 timeout 命令拉起的 GUI 子进程能挂死整条 idle 链
+
+`swayidle -w` 会同步等待 timeout 命令退出。若命令里拉起的 GUI 进程卡在外部锁上（典型：Chrome `--user-data-dir` 目录里残留 `SingletonLock` 指向已死 PID），子进程永不退出 → swayidle 事件循环停摆 → **之后所有 timeout 全部不再触发**（屏保、待机全失效）。
+
+**修复/预防**：
+- 启动 GUI 用 `subprocess.Popen(..., start_new_session=True)`，让子进程脱离 shell，`-w` 不等它
+- 若仍用 `--user-data-dir`：启动前先 unlink 目录下 `SingletonLock`
+- 最佳：屏保 Chrome 用 `--kiosk` 无 profile 方案（见 `references/screensaver-kiosk-config.md`），从根上避开锁
+- 排查信号：`ps -eo pid,ppid,etime,args | grep sway-session` 出现同一个子命令存活时间远超 timeout 值
+
 ## 外部组件启动模式（sway 级，归此处）
 
 sway reload / 启动外部组件（waybar / mpv / ncm 等）有多个 sway 级陷阱，分散在各应用 skill 中都重复出现。这里集中维护，所有应用 skill 应 cross-ref 本节而非复制。
@@ -699,44 +729,21 @@ exec_always bash -c 'pkill -x ncm-watch 2>/dev/null; sleep 0.2; exec /home/dr/.l
 
 while / for / if / case 等结构化控制流必须进脚本文件，不能裸写在 sway config 里。
 
-### sway 退出检测：SWAYSOCK 文件传递
+### sway 退出检测：直接发现 IPC socket
 
-当服务需要在 sway 退出时同步停止，但 systemd 环境无法继承 `$SWAYSOCK` 环境变量时：
-
-**方案**：通过 `/tmp/ncm-swaysock` 文件传递 SWAYSOCK 路径。
-
-```bash
-# sway config
-exec_always bash -c 'echo "$SWAYSOCK" > /tmp/ncm-swaysock; systemctl --user start ncm-state-daemon.service'
-```
+当前 `ncm-player daemon` 每轮扫描 `/run/user/$UID/sway-ipc.*.sock`，取最新且仍存在的 socket；sway 退出后 socket 消失，循环结束并停止服务。**不要再写 `/tmp/ncm-swaysock` 中转文件**，也不要给 systemd unit 设 `PrivateTmp=true`。
 
 ```bash
 # daemon 内
-SWAYSOCK=$(cat /tmp/ncm-swaysock 2>/dev/null || true)
-while [ -n "$SWAYSOCK" ] && [ -S "$SWAYSOCK" ]; do
-    # ... 每 2 秒轮询一次
+while SWAYSOCK=$(ls -t /run/user/"$(id -u)"/sway-ipc.*.sock 2>/dev/null | head -1); \
+      [ -n "$SWAYSOCK" ] && [ -S "$SWAYSOCK" ]; do
+    sync_state
+    sleep 10
 done
-systemctl --user stop ncm-state-daemon.service
+systemctl --user stop ncm-state-daemon.service 2>/dev/null || true
 ```
 
-**原理**：
-1. sway `exec_always` 把 `$SWAYSOCK` 写进 `/tmp/ncm-swaysock`
-2. daemon（systemd 启动，无 `$SWAYSOCK`）从文件读
-3. 每轮 while 检查 socket 是否存在
-4. sway 退出 → socket 删除 → while 结束 → stop 服务
-
-**坑点**：
-- **`PrivateTmp=true` 会使 daemon 的 `/tmp` 隔离**→ 读不到 `/tmp/ncm-swaysock` → while 不进入 → 服务秒退
-- **`exec_always` 每 exec 一次** → sway reload 重写文件 → 新旧 daemon 都读同一文件，不影响（systemd 管单实例）
-
-**行为矩阵**：
-
-| 事件 | 服务状态 |
-|------|---------|
-| sway 启动 | systemctl start → daemon 启动 → while 循环 |
-| sway reload | systemctl start (幂等) → 无变化 |
-| sway 退出 | SWAYSOCK 消失 → while → systemctl stop |
-| 用户注销 | systemd 自动停 (WantedBy=default.target) |
+验证：`systemctl --user is-active ncm-state-daemon.service` 在 sway 运行时为 `active`，退出后为 `inactive`；`journalctl --user -u ncm-state-daemon.service` 无 `PrivateTmp` 或 stale socket 报错。
 
 ### 启动方式选择：exec / exec_always / nohup
 

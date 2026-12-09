@@ -1,10 +1,8 @@
 ---
 name: reset-bundle-skills
 description: >-
-  批量恢复 bundled skills 到上游版本。用于升级后大量 skill 被标记
-  user_modified、用户想丢弃本地改动回到 bundle 基线、或对 profile
-  做批量 rebaseline。优先用 hermes skills reset CLI 逐个恢复，
-  批量循环用 terminal(background=true) 避免超时。
+  Batch-restore bundled skills and rebuild manifest baselines. Use the
+  bundled Python runner for optional-skill repair and provenance-safe hashes.
 version: 1.1.0
 author: hermes-agent-local
 license: MIT
@@ -175,27 +173,7 @@ hermes skills reset <name> --restore --rebaseline
 | **判定成功不要看 `grep -c Restored`**（2026-12-05 再次确认） | 提示词模板里写的 `grep -c "Restored" /tmp/reset-bundle-*.log` 在真实日志里**永远返回 0** —— 脚本标记只有 `OK`/`REPAIRED`/`CANONICAL`/`NO-SOURCE`/`REBASELINED`。唯一可信判据是末行 `failed=0` |
 | **每条 `hermes` 命令都先吐一行 `hermes: a source update is unfinished; run 'hermes update' from a shell to finish it`**（2026-12-06 实测） | 残留的 0 字节锁文件 `~/.hermes/.hermes-update-in-progress.lock`（实测 mtime 11-11）+ `~/.hermes/.hermes-update-paused-gateways.lock`（11-20）导致的。**不影响 reset**（2026-12-06：53 条 manifest 全部 `failed=0`），只是噪音，别把它当成 reset 失败。要清掉需由用户执行 `hermes update`；**cron 里不要自作主张跑 update**（会改 agent 自身代码、且工作树有未提交补丁，见上一行） |
 
-## 关于 `hermes skills sync`
-
-**`hermes skills sync` 不存在**（2026-06 首次发现，2026-11-29 再次实测确认）：
-
-```bash
-$ hermes skills sync --quiet
-hermes skills: 'sync' is not a `hermes skills` command.
-```
-
-`hermes skills` 的子命令是：`browse search install inspect list check update audit
-uninstall reset list-modified diff opt-out opt-in repair-official publish snapshot tap config`。
-
-重建 manifest 基线的两条正确路径：
-
-```bash
-# 1) reset --restore 本身就隐式重建 manifest（日常用这个）
-hermes skills reset <name> --restore --yes
-
-# 2) 只想清变更标记、保留用户副本
-hermes skills reset <name> --restore --rebaseline
-```
+> `hermes skills sync` 不存在；`reset --restore` 已隐式重建 manifest。只需清变更标记时用 `hermes skills reset <name> --restore --rebaseline`。
 
 ## 参考文件
 

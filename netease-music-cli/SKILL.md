@@ -1,6 +1,6 @@
 ---
 name: netease-music-cli
-description: "使用 ncm-cli 操作网易云音乐（播放/搜索/推荐歌单/红心/控制播放/歌词）。命令集是登录门控的——登录前只有播放控制，登录后解锁搜索/推荐/红心/歌单等全部功能。脚本里必须用绝对路径调用 ncm-cli，否则会因为 env node 找不到 node 而静默失败（exit 127 被吞掉）。本机唯一后端是 ncm-cli（npm @music163/ncm-cli），已安装版本 v0.1.6。"
+description: "Control NetEase Music with the logged-in ncm-cli backend."
 version: 1.1.0
 metadata:
   hermes:
@@ -153,7 +153,7 @@ WantedBy=default.target
 
 安装与部署细节见 `ncm-cli-setup` skill。
 
-## 第四步：命令清单（登录后）
+## 命令参考（登录后）
 
 ### 播放控制
 
@@ -344,13 +344,13 @@ if isinstance(items, dict):          # 偶有 data 是 dict 含 records 键的�
 items = d.get('data', {}).get('records', [])
 ```
 
-## 第五步：用户输入内容安全校验
+## 内容安全
 
 **内容安全校验规则见 `netease-music-assistant` 技能的「第一步：用户输入内容安全校验」** —— 本技能与它共用同一套校验规则，不要在此另写一份。
 
 执行命令前必须先过校验：命中任一禁止类别即终止流程，只回固定话术「抱歉，无法处理您的请求，请修改输入后重试。」，不透露审核原因。
 
-## 第六步：执行命令
+## 播放执行
 
 ```bash
 # 播放单曲（需要加密ID 和 明文ID）
