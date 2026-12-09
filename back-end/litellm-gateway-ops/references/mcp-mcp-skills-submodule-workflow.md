@@ -1,151 +1,106 @@
 # mcp.skills — 子模块技能库工作流
 
-## 模式概述
+技能从本机写到一个 GitHub 仓库，serverhome 的子模块拉取后，LiteLLM 的 mcpChores 自动暴露成 MCP 工具。改一次技能，全 fleet 的 agent 都能读到。
 
-将本地成熟技能分类组织，发布为独立 GitHub 仓库，作为 MCP 服务仓库的 **git submodule**，
-实现 serverHome LiteLLM 定期拉取同步，多 agent 共享。
+## 链路（实测拓扑，照这个走）
 
 ```
-本地 ~/.hermes/skills/local/ (mcp.skills repo)
-  ├── back-end/          ← 成熟技能分类
-  │   ├── deepseek-cost
-  │   ├── litellm-api-landscape
-  │   └── litellm-mcp-config
-  └── hermes-chores/     ← 成熟技能分类
-      ├── bundle_skill_restore_all
-      ├── hermes-webui
-      └── systemd-resolved-dns-triage
-
-GitHub: yansinan/mcp.skills ← git push
-              │
-              ▼ (git submodule)
-hermes-chores.mcp/skills/  ← MCP 服务暴露
-              │
-              ▼ (git submodule update --remote)
-serverHome LiteLLM ← 定期拉取最新技能
+X1  ~/.hermes/skills/local_share/        ← mcp.skills 仓库，日常在这里编辑
+        │  commit + push
+        ▼
+GitHub  yansinan/mcp.skills
+        │  submodule (path=skills)
+        ▼
+serverhome  ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills/
+        │  mcp-server.py 每次 tools/list 递归扫描 skills/
+        ▼
+LiteLLM  mcpChores  → /mcps/hermes-chores.mcp/skills/ 暴露为 MCP 工具
 ```
 
-## 初始化流程
+**路径必须是这两个**（别的地方找不到）：
 
-### 1. 分类 skills/local/ 中的成熟技能
+| 角色 | 真实路径 |
+|---|---|
+| 源仓库 | `~/.hermes/skills/local_share/`（注意是 `local_share`，不是 `local`） |
+| MCP 服务仓库 | `~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/`（在 liteLLM.docker 里面） |
+| 子模块 | `~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills/` |
+| 容器内挂载 | `/mcps/hermes-chores.mcp/skills/`（`mcps/` 整体挂到 `/mcps`） |
+
+## 日常同步（三步，无重启）
+
+### 1. 源端提交并推送
 
 ```bash
-# 已有分类目录（子目录）
-cd ~/.hermes/skills/local
-mkdir -p back-end hermes-chores
-
-# 移动成熟技能到对应分类
-mv deepseek-cost/ back-end/
-mv litellm-api-landscape/ back-end/
-mv bundle_skill_restore_all/ hermes-chores/
+cd ~/.hermes/skills/local_share
+git add <具体路径>              # 见下方「提交纪律」，永远不要 git add -A
+git commit -m '...'
+git push origin main
 ```
 
-### 2. 移除不成熟技能
+### 2. serverhome 子模块拉取
 
 ```bash
-# 从 ~/.hermes/ 父仓库跟踪中移除（文件保留磁盘）
-cd ~/.hermes
-git rm --cached skills/local/<immature-skill>/SKILL.md
-
-# 在父仓库 .gitignore 中添加排除规则
-echo "skills/local/" >> ~/.hermes/.gitignore
+ssh serverhome 'cd ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills \
+  && git fetch origin && git checkout main && git pull --ff-only origin main'
 ```
 
-### 3. 创建独立 git 仓库
+`git -C <子模块> pull --ff-only` 和父仓库里的 `git submodule update --remote skills` 等价；直接进子模块目录 pull 更直观，也避免父仓库的 submodule 配置差异。先 `git log -1` 看两端 hash 是否一致，不一致就是没同步成功。
+
+### 3. 验证（不需要重启 LiteLLM）
+
+**mcpChores 每次 `tools/list` 都重新扫描 `skills/` 目录。** 磁盘文件一更新，下一次工具列举就是新的，不用重启容器。
 
 ```bash
-cd ~/.hermes/skills/local
-
-# 确保父仓库 .gitignore 先写上 skills/local/ 排除规则
-# （见下方"父仓库 .gitignore 需要排除嵌套 git"）
-
-git init
-git branch -m main
-
-# ⚠️ 不设 .gitignore 排除不成熟技能
-# 不成熟技能留在磁盘上，它们只是 untracked 文件，不会自动被 commit
-# 除非显式 git add，否则不进入 mcp.skills 仓库
-
-git add back-end/ hermes-chores/
-git commit -m "init: mature skills from skills/local/"
-git remote add origin git@github.com:yansinan/mcp.skills.git
-git push -u origin main
+ssh serverhome "docker exec litellm python3 -c '
+import json,subprocess,sys,time
+p=subprocess.Popen([sys.executable,\"/mcps/hermes-chores.mcp/mcp-server.py\"],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+p.stdin.write((json.dumps({\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"p\",\"version\":\"1\"}}})+chr(10)).encode());p.stdin.flush();time.sleep(3)
+p.stdin.write((json.dumps({\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}})+chr(10)).encode());p.stdin.flush();time.sleep(5)
+p.stdin.close();out,_=p.communicate(timeout=40)
+for l in out.decode(\"utf-8\",\"ignore\").splitlines():
+  try: m=json.loads(l)
+  except: continue
+  if m.get(\"id\")==2: print(chr(10).join(sorted(t[\"name\"] for t in m[\"result\"][\"tools\"])))'"
 ```
 
-### 4. 清理父仓库 `~/.hermes/` 的跟踪
+工具数变了就算生效。要证到端到端，再用 `/mcp-rest/tools/call` 真调一次新技能。
 
-嵌套 git 初始化后，`~/.hermes/` 仍能看到之前 commit 过的不成熟技能文件。
+## 提交纪律：只按路径 add，永远不用 `git add -A`
+
+源仓库的工作树常年带着大量 **未提交的 `D`（删除）** —— curator 会把技能移进 `.archive/` 或迁到别处，工作树因此比 HEAD 少文件。`git add -A` 会把这些删除一并提交，等于把一堆技能从远端仓库里删掉。
 
 ```bash
-cd ~/.hermes
+# ✅
+git add back-end/litellm-gateway-ops
+git add -A back-end/<要删的那个技能>     # 只在明确要删除某个技能时
 
-# 从父仓库索引中移除不成熟技能（文件保留在磁盘上）
-git ls-files skills/local/ | xargs git rm --cached
-
-# 将整个 skills/local/ 加入父仓库 .gitignore
-echo "skills/local/" >> .gitignore
-
-# 提交这次清理
-git add .gitignore
-git commit -m "chore: untrack local/ skills into nested mcp.skills repo"
+# ❌ 会把工作树里所有 curator 遗留的 D 一起提交
+git add -A
 ```
 
-**⚠️ 容易混淆的点**：
-- 这个 `git rm --cached` 是在 **父仓库 `~/.hermes/`** 上执行的，不是在 mcp.skills 仓库上
-- 在 mcp.skills 仓库（`~/.hermes/skills/local/`）中，不成熟技能是 **untracked 文件**（从未 commit），不需要也做不了 `git rm`
-- 如果你分不清现在在哪个仓库里操作，先 `git rev-parse --show-toplevel` 确认
-- `~/.hermes/skills/local/` 是一个嵌套 git 仓库，父仓库 `~/.hermes/` 是另一个独立的仓库
+提交前自查：`git diff --cached --name-only | grep -v <预期关键词>` 应为空；`git diff --cached --name-status | awk '{print $1}' | sort | uniq -c` 应只有 `A`/`M`/`D`/`R` 且数量对得上。
 
-**执行时机**：必须先 `.gitignore`，再 `git rm --cached`。反之则 git rm 后文件失去跟踪，但 .gitignore 还没生效前 git status 会重新看到它们。
+## 把多个技能合并成一个 umbrella
 
-### 5. 作为子模块添加到 MCP 服务仓库
+重构后会变成 git 的 rename（`R100`），历史干净。做法：
+
+1. 新建 `back-end/<umbrella>/`，建 `references/` `scripts/` `templates/`
+2. 每个来源技能的正文存成 `references/<前缀>-body.md`，它自己的 references 存成 `references/<前缀>-<原名>.md`
+3. **前缀必须加** —— 多个技能会有同名 reference（如都有 `references/database-remediation.md`），不加前缀直接覆盖丢内容
+4. scripts 同样加前缀（`scripts/<前缀>-<原名>`），并注意可执行位会变（`mode change 100644 => 100755`，无害）
+5. 主 SKILL.md 写成索引：症状 → 去哪张表 / 哪个 reference，每节给核心判断和最小步骤
+6. 确认新技能文件齐全后再 `rm -rf` 旧的；然后按路径逐个 `git add`
+
+### 合并后必须自查：不要产生幽灵工具
+
+**mcpChores 把任何含 `SKILL.md` / `index.md` / `README.md` 的目录都注册成一个独立工具。** 所以合并后要确认 references 子目录里没有这三个文件名，否则每份 reference 都会变成一个多余工具：
 
 ```bash
-cd ~/workspace/hermes-chores.mcp
-rm -rf skills/
-git submodule add git@github.com:yansinan/mcp.skills.git skills
-git add .gitmodules skills/
-git commit
+find back-end/<umbrella> -mindepth 2 \( -name README.md -o -name index.md \)   # 应无输出
 ```
 
-### 5. serverHome 定期拉取
+## 不成熟 / 已归档的技能
 
-```bash
-cd /path/to/hermes-chores.mcp
-git submodule update --remote skills
-# 之后重启 LiteLLM 生效
-```
-
-## 重要约束
-
-### 父仓库 .gitignore 需要排除嵌套 git
-
-嵌套 git 仓库（`~/.hermes/skills/local/.git/`）会使父仓库看到整个目录为 `??`（untracked）。
-必须在父仓 `.gitignore` 中添加：
-
-```bash
-echo "# Nested git repo — mcp.skills" >> ~/.hermes/.gitignore
-echo "skills/local/" >> ~/.hermes/.gitignore
-```
-
-### 子模块与 MCP 服务的关系
-
-| 层 | 角色 | 同步方向 |
-|---|---|---|
-| `~/.hermes/skills/local/` | 日常维护的源仓库 | push → GitHub |
-| `yansinan/mcp.skills` | GitHub 中央仓库 | 双向 |
-| `hermes-chores.mcp/skills/` | MCP 服务子模块 | pull from GitHub |
-| serverHome LiteLLM | MCP Gateway 消费端 | `git submodule update --remote` |
-
-### 工作流程
-
-1. **日常维护**：在本机 `~/.hermes/skills/local/` 中编辑技能
-2. **推送更新**：`git add -A && git commit && git push`
-3. **serverHome 同步**：`cd /mcps/hermes-chores.mcp && git submodule update --remote skills`
-4. **LiteLLM 生效**：重启 LiteLLM 容器
-
-### 不成熟的技能
-
-- 留在 `~/.hermes/skills/local/` 磁盘上（不推送到 GitHub）
-- 不设 `.gitignore` 排除它们 — untracked 文件不会被自动 commit
-- 等成熟后再移入分类目录，`git add` 后 push 到 GitHub
+- 留在磁盘上但**不 add**：untracked 文件不会自动 commit，不需要 `.gitignore` 排除
+- 要退役某个已发布的技能：`git add -A <该技能目录>`（明确删除）+ commit + push，然后 serverhome pull
+- 只在本机工作树删掉、不提交，远端仓库与 serverhome 会一直留着它 —— 这是「本地删了但 mcpChores 还列出来」的唯一原因

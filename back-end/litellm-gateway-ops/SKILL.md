@@ -54,6 +54,8 @@ metadata:
 
 **`docker compose up -d` 不会因 config.yaml 内容变化而重建**（bind mount），必须 `docker restart` 或 `--force-recreate`。
 
+**但技能库不同：改 `mcps/hermes-chores.mcp/skills/` 下的技能不用重启。** mcpChores 每次 `tools/list` 都重新扫目录，文件一落地下一次列举就是新的。技能从 X1 到 LiteLLM 的完整同步链（含提交纪律与合并流程）：`references/skill-sync-chain.md`。
+
 ### 接完之后：验证 MCP HTTP 端点本身
 
 配好了不代表通。Streamable HTTP 端点要求 `Accept: application/json, text/event-stream`（缺了 406），初始化后要带 `MCP-Protocol-Version`，会话 id 由 `InitializeResult` 返回。状态码速判：`200+SSE`=通、`202`=已接受通知、`307`=缺尾斜杠、`401`=密钥没注册、`405`=方法不对。
@@ -117,6 +119,8 @@ metadata:
 **只有 L4 陈述事实。** 只审计 `auxiliary.*` 的答案一定是错的 —— 还有 `model.default`、`fallback_providers[]`、`moa.presets.*.reference_models[]`、`moa.presets.*.aggregator`。
 
 DB 里的 model 行是**加密的**（`LITELLM_SALT_KEY`），读 `LiteLLM_ProxyModelTable` 得到的是密文，用 `/model/info`。
+
+**删一个模型组之前，把同一套枚举反过来跑一遍**：在调用方 config、服务容器 env、网关 config 里 grep 这个名字，确认零引用再删。名字还被人用着就删，调用方会在下一次请求时静默失败。
 
 → 完整内容：`references/audit-body.md`；审计脚本：`scripts/audit-spend_log_alias_audit.sh`
 
