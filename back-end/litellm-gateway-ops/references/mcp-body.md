@@ -4,7 +4,7 @@ title: LiteLLM MCP 服务配置
 description: 基于官方文档，在 LiteLLM Proxy 中配置自建 MCP 服务（HTTP/SSE/STDIO），包括认证、权限管理、REST API 调用和排错
 author: hermes
 source: https://docs.litellm.ai/docs/mcp
-version: 1.1.0
+version: 1.2.0
 metadata:
   hermes:
     tags: [litellm, mcp, llm, gateway, proxy, practical-case]
@@ -44,6 +44,18 @@ volumes:
 ```
 
 容器内的 `command`/`args` 路径使用 `/mcps/...`（挂载点内的路径）。
+
+### ⚠️ MCP server 名不能含 `-`（启动级致命，不是跳过）
+
+server name 只允许字母、数字、下划线（官方术语 **SEP-986**；官方原话：「noncompliant names cannot be added anymore」，且旧名字未来会被彻底封禁、建议主动改名）。带连字符**不是「这一台跳过」，而是整个 proxy 起不来**：
+
+```
+Exception: Server name cannot contain '-'. Use an alternative character instead
+Found: stepfun-search
+ERROR:    Application startup failed. Exiting.
+```
+
+在 `restart: unless-stopped` 下会变成崩溃重启循环，`/health/liveliness` 全程 404 —— 表现得像「服务挂了」，日志深处才有一行配置校验失败。`yaml.safe_load` 能通过，所以 YAML 校验抓不到这一条；重启前用名字正则单独查一遍（见 `scripts/validate_mcp_servers_config.py`）。
 
 ## 配置提交清单 ⚠️
 
@@ -88,7 +100,46 @@ mcp_servers:
     url: "https://actions.zapier.com/mcp/sk-akxxxxx/sse"
 ```
 
+### STDIO vs 远程 HTTP：优先把 stdio-only 的包架成 streamable-http
+
+**先决条件检查**：动手配 stdio 之前先问一句——这个 MCP 包是我自己部署的吗？
+
+- 上游已托管远程 MCP（像 StepFun 的 `api.stepfun.ai/step_plan/v1/mcp/web_search/mcp`）→ 直接 `transport: http` 连过去，容器里零进程、零挂载。两边同构时优先这个。
+- 上游只发了个 PyPI stdio 包（像 MiniMax 的 `minimax-coding-plan-mcp`）→ 按「容器里有没有现成依赖」二选一，**不要默认加容器**。
+
+  **先查容器自带什么**（LiteLLM 镜像自带 `mcp` 2.3.0 + `requests`，而且**没有 pip**）：
+
+  ```bash
+  docker exec <c> python3 -c "import mcp, requests; print('deps ok')"
+  docker exec <c> python3 -m pip --version   # 多半是 No module named pip
+  ```
+
+  - **所需依赖容器已有**（`mcp` + `requests` 基本覆盖绝大多数搜索类 MCP）→ 写一个自包含 stdio 脚本，只 import 这两样，`transport: stdio` 直接跑。零额外容器、零额外依赖、零常驻资源，是首选。
+  - **包引入容器没有的依赖** → 镜像里没 pip，装不进去；这时才包成独立 streamable-http 服务。mcp SDK 的 `MCPServer.run()` 签名是 `run(transport: Literal['stdio','sse','streamable-http'] = 'stdio')`（实测 mcp 2.3.0），改成 `run(transport="streamable-http", host="0.0.0.0", port=8000)`，LiteLLM 侧 `transport: http` + 容器名 URL。
+
+  独立容器那条路绕开整条 stdio 链路（`LITELLM_ENABLE_MCP_STDIO`、ABI 匹配的 venv 见下方 0b、命名卷、shebang），代价是多一个长期进程。**只要脚本能写成零新依赖，stdio 更省**——用户对资源占用敏感时优先这条路。
+
+  重写官方 stdio 包时只照搬它的 REST 调用（endpoint、payload 字段、鉴权头），不要照搬它的 SDK 依赖；官方包的价值是告诉你「打哪个接口」，不是让你把它整个装进来。
+
 ### STDIO Server（本地进程）
+
+**先决条件：stdio 类型默认是关闭的，必须在 proxy 的进程环境里设 `LITELLM_ENABLE_MCP_STDIO=true`**（docker-compose 的 `environment:` 或 systemd 的 `Environment=`）。写在 config.yaml 的 `general_settings` / `environment_variables` 或 DB 里**全部无效**（官方原话：「The flag is read from the proxy's process environment only」）。
+
+未开启时的表现极具误导性（官方与实测一致）：studio 传输在 UI 里变灰、创建/更新 stdio server 直接报错、**已有 stdio 服务器仍列在列表中但永不启动** —— 工具从列表里消失、直接调工具返 `403`、健康检查报 unhealthy、`tools/list` 一个工具都没有，**而且启动时不报错**。看起来像「注册成功但没工具」，实际是整台服务器从未启动。同实例里所有历史 stdio 服务器会一起静默失效。判定命令：`docker exec <container> env | grep LITELLM_ENABLE_MCP_STDIO`（空 = 未开启）。
+
+**坑：容器环境变量不会传给 stdio 子进程，`env:` 必须逐项写全。** `build_stdio_env()` 在 `server.env` 为空时返回 `None`，MCP SDK 随即用**最小默认环境**拉起子进程 —— 容器的 `DEEPSEEK_API_KEY` 之类一概不在。脚本里 `os.environ["X"]` 直接 KeyError，表现为 `Error listing tools from <server>: MCPError`，工具一个都不出现。判定：同一份脚本在容器里 `docker exec` 手跑能过、经 LiteLLM 就 MCPError，就是这个原因。
+
+```yaml
+  my_stdio_mcp:
+    transport: stdio
+    command: python3
+    args: [/mcps/my/mcp-server.py]
+    env:                      # ← 缺这段，子进程拿不到任何业务密钥
+      PROVIDER_API_KEY: "..."  # 注意 os.environ/ 在 mcp_servers 里不插值（见陷阱 0），写实值
+      PROVIDER_API_BASE: "https://api.example.com/v1"
+```
+
+反证：`mcpSway` 这类脚本不读任何环境变量，空的 `env:` 也能跑 —— 所以「别的 stdio 服务器好好的」不能否证这一条。
 
 ```yaml
 mcp_servers:
@@ -108,7 +159,7 @@ mcp_servers:
       FASTMCP_LOG_LEVEL: "INFO"
 
   # 注册自建 STDIO MCP 服务器（脚本位于子模块仓库内）
-  # ⚠️ server name 不能含连字符（-），用 camelCase
+  # ⚠️ server name 只能字母/数字/下划线；含 '-' 会让整个 proxy 启动失败
   mcpSway:
     transport: stdio
     command: python3
@@ -127,6 +178,12 @@ mcp_servers:
 **STDIO 空工具排错**：参见 `references/stdio-empty-tools-debug.md` — `tools/list` 静默返回空时的系统化调试方法（目录深度不匹配、卷挂载遗漏等）。
 
 **从 template.mcp 创建新 MCP 服务**：参见 `references/template-mcp-new-service.md` — 使用 `yansinan/template.mcp` 标准化模板创建新 MCP 服务仓库的完整工作流（GitHub 创建 → 克隆 → 模板复制 → 定制 → 验证 → LiteLLM 注册）。
+
+**三家搜索 provider 的接法**：参见 `references/provider-search-mcp-landscape.md` — StepFun（官方远程 MCP）/ DeepSeek（无 MCP，官方 Search+Fetch API）/ MiniMax（只有 stdio 包）的形态对比、各自配置样例、计费差异与重名工具路由。
+
+**现成脚本模板**：`scripts/deepseek_search_mcp.py`（DeepSeek Search/Fetch 封装）、`scripts/minimax_search_mcp.py`（MiniMax Coding-Plan 自包含实现）—— 都只用 `mcp`+`requests`，可直接拷到 `mcps/<name>/mcp-server.py` 使用；stepfun 无需脚本（远程 HTTP）。
+
+**重启前静态检查**：`scripts/validate_mcp_servers_config.py <config.yaml>` — 抓 `yaml.safe_load` 抓不到的阻断问题：名字含 `-`（启动失败）、transport 拼错、stdio 缺 `env`、`os.environ/` 不插值。退出码 1 就别重启。
 
 **mcp.skills 子模块技能库**：参见 `references/mcp-skills-submodule-workflow.md` — 将本地成熟技能分类组织为独立 git 仓库，作为 MCP 服务仓库的子模块，实现 serverHome LiteLLM 定期拉取同步的模式。
 
@@ -658,6 +715,64 @@ Claude Desktop 配置：
 
 ## ⚠️ 关键陷阱
 
+### 0. 三个会静默失败的配置字段（实测于 v1.112.1）
+
+这三条都会让配置「看起来写对了」但请求带不上认证头或直接启动失败，且报错信息不指向真正的字段：
+
+| 陷阱 | 错误写法 | 正确写法 |
+|---|---|---|
+| **`os.environ/` 在 `mcp_servers` 里不被插值** | `env: {MINIMAX_API_KEY: os.environ/MINIMAX_API_KEY}` | 字面量，或启动前渲染模板（见下） |
+| **transport 枚举只认三个值** | `transport: streamable_http` | `transport: http`（http = Streamable HTTP） |
+| **远程 MCP 的静态鉴权头字段名** | `headers: {Authorization: ...}` | `static_headers: {...}` + `auth_type: bearer_token` |
+
+**`os.environ/` 不插值**是最贵的一个：`model_list` 的 `api_key: os.environ/X` 会被解析，但 `mcp_servers.<name>.env` 和 `mcp_servers.<name>.static_headers` **原样拿到字符串 `"os.environ/X"`**，于是向上游发 `Authorization: Bearer os.env...` → 401。历史日志里的 `HTTP 401 | request headers: authorization=Bearer os.environ/STEPFUN_API_KEY` 就是这个。
+
+解法：模板 + 启动前渲染，让 LiteLLM 读到的配置文件里是具体值。
+
+```python
+#!/usr/bin/env python3
+# render_config.py —— 启动前把 ${VAR} 换成真实值
+import os, re
+src, dst = "/app/config.template.yaml", "/app/config.yaml"
+text = open(src, encoding="utf-8").read()
+def sub(m):
+    return os.environ.get(m.group(1), m.group(0))
+open(dst, "w", encoding="utf-8").write(re.sub(r"\$\{([A-Z0-9_]+)\}", sub, text))
+```
+
+```yaml
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - "python3 /app/render_config.py && exec litellm --config=/app/config.yaml --port=4000"
+```
+
+⚠️ 渲染后仍要确认 `LITELLM_SALT_KEY` 也在容器环境里：master key 的比对绑定盐值，新实例只继承 `LITELLM_MASTER_KEY` 不继承盐时会拒绝一切鉴权（`The key does not match the master key, and no database is configured`）。
+
+⚠️ **渲染产物是明文密钥**。模板文件（`config.template.yaml`）保持干净，但渲染出的 `/app/config.yaml` 里 `api_key` / `static_headers.Authorization` / `env` 都是真实值，且默认权限 `644`——容器内任何进程 `cat` 即可读。渲染脚本写完文件后应 `chmod 600`。模型组同理：若用 `/model/new` 建 DB 行，`api_key` 用 `os.environ/<VAR>` 引用（LiteLLM 在 DB deployment 里会解析），不要把明文密钥写进数据库行。
+
+**验证顺序**（跳过任一步都会返工）：
+1. `docker exec <c> python3 -c "import yaml;print(yaml.safe_load(open('/app/config.yaml'))['mcp_servers'])"` —— 确认落盘的是具体值，不是占位符。
+2. `GET /mcp-rest/tools/list` —— 工具数 > 0。
+3. 真调一次工具，**确认返回的是业务错误而不是 `forbidden`/`timeout`/`401`**。业务错误（如配额上限 `2056-已达到 Token Plan 用量上限`）说明整条链路已通，剩下的是账户问题。
+
+### 0b. STDIO 服务的 venv 必须用容器自己的 Python 建
+
+把宿主机 `uv venv` 建好的环境挂进容器跑 stdio MCP 服务，编译型依赖（`pydantic-core` / `cryptography`）的 ABI 与容器解释器不匹配，一启动就 **`Segmentation fault (core dumped)`** —— 宿主和容器都是 3.13 也没用，patch 版本和编译器（clang vs GCC）不同就崩。
+
+正确做法：用镜像内的解释器建 venv，并用 Docker 命名卷（不用 bind mount —— btrfs 上 `chown` 到容器 uid 65532 会失败，而命名卷天然属于容器）。
+
+```bash
+docker volume create <name>
+docker run --rm --user 0:0 \
+  -v /path/to/uv:/tmp/uv:ro -v <name>:/out \
+  -e UV_CACHE_DIR=/tmp/uvc \
+  --entrypoint sh <same-image> -c \
+  '/tmp/uv venv --python /usr/bin/python3.13 /out/venv && \
+   /tmp/uv pip install --python /out/venv/bin/python <pkg> && chmod -R a+rX /out'
+```
+
+配置时用 `命令 + args: [-m, <module>]` 而不是 venv 里的入口脚本：入口脚本的 shebang 指向宿主机绝对路径，在容器里不存在（`FileNotFoundError`）。
+
 ### 1. STDIO 服务器必须实现 initialize 握手
 
 LiteLLM 的 MCP 客户端（基于 mcp Python SDK）在调用 tools/list 之前必先发送 initialize 请求。如果 STDIO 服务器不处理 initialize，SDK 会报 ValidationError：
@@ -691,11 +806,24 @@ data: {"jsonrpc":"2.0","id":1,"result":{...}}
 
 GET /mcp-rest/tools/list 对 STDIO 服务器工作正常，但 POST /mcp-rest/tools/call 可能返回 Tool config not found。推荐使用原生 MCP 端点 POST /{server_name}/mcp 进行工具调用。
 
-### 4. 工具名自动加 server 前缀
+### 4. 工具名自动加 server 前缀，但同名工具会在 JSON-RPC 端点串台
 
 LiteLLM 在原生 MCP 端点下会自动为工具名添加 server 前缀：
 - 注册名：waybar-config
 - 暴露名：mcpSway-waybar-config
+
+但**当两个 server 各自注册了完全同名的工具时（如都叫 `web_search`），`POST /mcp` 的 JSON-RPC `tools/call` 按名字路由会串台** —— 实测调 StepFun 的 `web_search` 却打到了 MiniMax。`/mcp-rest/tools/list` 返回的每个工具带 `mcp_info.server_id`，用 REST + `server_id` 锁定目标：
+
+```bash
+curl -s -X POST http://127.0.0.1:4000/mcp-rest/tools/call \
+  -H "Authorization: Bearer " -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"server_id":"<从 tools/list 的 mcp_info.server_id 取>",
+       "name":"web_search",
+       "arguments":{"query":"..."}}'
+```
+
+多 provider 搜索场景下这是常态（MiniMax / StepFun 都提供 `web_search`），接线时必须带 `server_id`。
 
 ### 5. STDIO 服务器的 tools/list 静默返回空
 

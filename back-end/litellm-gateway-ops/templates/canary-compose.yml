@@ -1,0 +1,60 @@
+# Canary deployment for a gateway upgrade.
+# Copy next to the production compose file, adjust the image tag, then run with
+#   docker compose -p <project>-canary -f docker-compose.canary.yml up -d
+# Nothing here touches production: spare port, own database, own bind-mounted data dir.
+services:
+  litellm-canary:
+    # Pinned tag, never a rolling one (main-stable/latest lag the release branch).
+    image: docker.litellm.ai/berriai/litellm:vX.Y.Z
+    container_name: litellm-canary
+    restart: "no"
+    ports:
+      - "127.0.0.1:4001:4000"   # loopback only; never expose a canary
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      # Credential/token dirs must be mounted AND readable by the container user.
+      # Images that run as nonroot cannot read 600/700 files: match production's bits.
+      - ./litellm:/app/.config/litellm
+      # Any stdio MCP servers referenced by config.yaml live here.
+      - ./mcps:/mcps:ro
+      # Custom entrypoint wrapper (e.g. a /metrics shim) must be mounted too.
+      - ./start_litellm_with_metrics.py:/app/start_litellm_with_metrics.py:ro
+    entrypoint:
+      - python
+      - /app/start_litellm_with_metrics.py
+    command:
+      - "--config=/app/config.yaml"
+    environment:
+      # Its own database. Restore the FULL production dump into it — a schema-only
+      # restore makes Prisma replay migrations from zero and fail.
+      DATABASE_URL: "postgresql://llmproxy:canarypw@db-canary:5432/litellm"
+    env_file:
+      - .env
+    depends_on:
+      db-canary:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness')"
+      interval: 15s
+      timeout: 10s
+      retries: 4
+      start_period: 60s
+
+  db-canary:
+    image: postgres:16
+    container_name: litellm-canary-db
+    restart: "no"
+    environment:
+      POSTGRES_DB: litellm
+      POSTGRES_USER: llmproxy
+      POSTGRES_PASSWORD: canarypw
+    volumes:
+      # Bind mount, not a named volume: the whole canary is removable with rm -rf.
+      - ./pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d litellm -U llmproxy"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
