@@ -54,7 +54,13 @@ metadata:
 
 **`docker compose up -d` 不会因 config.yaml 内容变化而重建**（bind mount），必须 `docker restart` 或 `--force-recreate`。
 
-→ 完整内容：`references/mcp-body.md`；三家对比：`references/mcp-provider-search-mcp-landscape.md`
+### 接完之后：验证 MCP HTTP 端点本身
+
+配好了不代表通。Streamable HTTP 端点要求 `Accept: application/json, text/event-stream`（缺了 406），初始化后要带 `MCP-Protocol-Version`，会话 id 由 `InitializeResult` 返回。状态码速判：`200+SSE`=通、`202`=已接受通知、`307`=缺尾斜杠、`401`=密钥没注册、`405`=方法不对。
+
+鉴权头各家不同，**先全试再下结论**：`Authorization: Bearer`、`x-api-key`、`x-litellm-api-key`。
+
+→ 完整内容：`references/conn-body.md`；协议细节：`references/conn-mcp-spec-transports.md`；SEP-986 命名：`references/conn-sep-986-naming.md`；托管 MCP（GitHub Copilot / Kapa）：`references/conn-github-copilot-mcp.md`、`references/conn-kapa-ai-hosted-mcp.md`
 
 ---
 
