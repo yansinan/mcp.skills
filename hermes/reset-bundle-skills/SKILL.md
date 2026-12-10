@@ -172,6 +172,8 @@ hermes skills reset <name> --restore --rebaseline
 | **cron 里 `background=true` 跑脚本比预期快得多**（2026-12-05 实测） | 53 条 manifest 用现成脚本 `--restore` 全程 **<10s**（不是 skill 早期记的 76–96s —— 那是逐个 fork `hermes` CLI 的 shell 循环耗时）。Python 脚本直接调 `tools.skills_sync*` 函数，省掉 53 次进程启动。用脚本时 `background=true` 只是保险，不是必需 |
 | **判定成功不要看 `grep -c Restored`**（2026-12-05 再次确认） | 提示词模板里写的 `grep -c "Restored" /tmp/reset-bundle-*.log` 在真实日志里**永远返回 0** —— 脚本标记只有 `OK`/`REPAIRED`/`CANONICAL`/`NO-SOURCE`/`REBASELINED`。唯一可信判据是末行 `failed=0` |
 | **每条 `hermes` 命令都先吐一行 `hermes: a source update is unfinished; run 'hermes update' from a shell to finish it`**（2026-12-06 实测） | 残留的 0 字节锁文件 `~/.hermes/.hermes-update-in-progress.lock`（实测 mtime 11-11）+ `~/.hermes/.hermes-update-paused-gateways.lock`（11-20）导致的。**不影响 reset**（2026-12-06：53 条 manifest 全部 `failed=0`），只是噪音，别把它当成 reset 失败。要清掉需由用户执行 `hermes update`；**cron 里不要自作主张跑 update**（会改 agent 自身代码、且工作树有未提交补丁，见上一行） |
+| **cron 里 `git push` 到 main 被审批层拦截**（2026-12-11 实测） | `approvals.cron_mode` 拦截远端写：`BLOCKED: Command writes to a remote repository (git push to main/master ...)`。**不是网络故障** —— `git ls-remote origin main` 同时能成功返回，SSH 认证是好的。cron 里**不要绕道**（`--receive-pack`、改 remote URL、裸 `git push` 到临时分支都不行，且被明令禁止换路线重试）。正确做法：**本地 commit 保留**，简报里写明「commit 已落地，push 待用户执行」并给出 `git push origin main`。本地 `git commit` 本身不被拦 |
+| **`local_share` 提交必须逐路径 `git add`**（2026-12-11 再次实测） | 工作树有 **103 个 `D`** 是 curator 把 skill 搬去 `.archive/` 留下的，不是本次改动。`git add -A` 会把 103 个删除一起提交 → serverhome 的 mcpChores MCP 工具集体消失。**正确流程**：`git add <具体路径>` 逐个加 → `git diff --cached --name-status | grep -c "^D"` 自验 == 0 → commit。提交后仍应剩下那 103 个 `D` 未提交（这是正常的） |
 
 > `hermes skills sync` 不存在；`reset --restore` 已隐式重建 manifest。只需清变更标记时用 `hermes skills reset <name> --restore --rebaseline`。
 
