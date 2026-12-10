@@ -8,7 +8,7 @@ tags: [litellm, gateway, proxy, vision, routing, debugging, llm]
 metadata:
   hermes:
     tags: [litellm, gateway, proxy, vision, routing, debugging, llm]
-    related_skills: [litellm-mcp-config, hermes-agent]
+    related_skills: [litellm-gateway-ops, hermes-agent]
 ---
 
 # LLM Gateway Routing Debug
@@ -101,8 +101,8 @@ skill's troubleshooting reference for the exact invocation) and confirm the answ
 Before diagnosing *why* a model was chosen, establish *which* model was chosen. A question like
 "which of my slots are still on deepseek?" spans four layers — the consumer's config, the
 service's own config, the gateway's alias map, and the runtime record — and only the last layer
-states a fact. The full procedure, the layer ladder, and the audit script live in the
-`llm-model-usage-audit` skill.
+states a fact. The full procedure, the layer ladder, and the audit script live in this skill's
+「§4 模型用量审计」 section (`references/audit-body.md`).
 
 Two findings from such an audit that change how you read this skill's advice:
 

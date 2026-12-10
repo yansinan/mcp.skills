@@ -166,7 +166,7 @@ RestartSec=3
 WantedBy=default.target
 ```
 
-- **不要加 `PrivateTmp=true`**：daemon 写的 `/tmp/ncm-state.json` 必须和 waybar 看到的是同一个文件；私有 /tmp 会让 waybar 读到空 → 所有 ncm 模块同时消失。`templates/ncm-state-daemon.service` 模板里带 `PrivateTmp=true`，复制模板时必须去掉。
+- **不要加 `PrivateTmp=true`**：daemon 写的 `/tmp/ncm-state.json` 必须和 waybar 看到的是同一个文件；私有 /tmp 会让 waybar 读到空 → 所有 ncm 模块同时消失。`templates/ncm-state-daemon.service` 模板已按实机 unit 去掉这一行；手改过 unit 的要确认它不在。
 - 已部署文件的 `[Install]` 是 `WantedBy=default.target`，实际 enable 软链位于 `~/.config/systemd/user/graphical-session.target.wants/`。
 - `BindsTo/After=graphical-session.target` 可选（图形会话结束时应停）。
 
@@ -662,13 +662,13 @@ mpv-mpris 0.7.1 有 C 源码级 bug：PlaybackStatus 始终返回 "Stopped"，wa
 | 登录中断后残留 ncm-cli 孤儿进程 | `ncm-cli login --background` 起持久轮询子进程，任一退出路径没清理 | login case 里定义 `cleanup_login`（`pgrep -f '[n]cm-cli.*login'` 取 PID 后逐个 `kill` + `rm -f "$STATE_DIR/qr.png"`），`trap 'cleanup_login; exit 1' INT TERM`，每个 exit 前都调；禁用 `pkill -f` |
 | waybar 所有 ncm 模块突然同时消失 | daemon 因 `set -euo pipefail` 遇一条失败子命令静默退出（无日志无报错） | 所有可能失败的命令用 `|| true` / `\|\| state="fallback"` 包裹；python 读写用 `2>/dev/null \|\| true`；先 `pgrep -a -f "ncm-player daemon"` 判断 daemon 是否存活，再 `bash ~/.local/bin/ncm-player daemon` 前台跑看报错 |
 | daemon 退出后 waybar 读不到状态 | daemon 的 trap 里 `rm -f /tmp/ncm-state.json` | trap 只退出不删文件：`trap 'exit 0' TERM INT` |
-| daemon 服务秒退 / waybar 读不到状态 | unit 里设了 `PrivateTmp=true`，daemon 写的 `/tmp/ncm-state.json` 落在私有命名空间 | 去掉 `PrivateTmp=true`（含 `templates/ncm-state-daemon.service` 模板里的那一行） |
+| daemon 服务秒退 / waybar 读不到状态 | unit 里设了 `PrivateTmp=true`，daemon 写的 `/tmp/ncm-state.json` 落在私有命名空间 | 去掉 `PrivateTmp=true`（模板已默认不带这一行；手改过 unit 的要确认它不在） |
 | 手动启动 daemon 产生孤儿进程、sway reload 后重复起 | 绕过 systemd 管理，或在 sway `exec_always` 里直接跑 daemon 进程 | 只用 `systemctl --user start/restart ncm-state-daemon.service`；sway 里写 `exec_always systemctl --user start ncm-state-daemon.service`（幂等） |
 | 登录窗口一闪而过，用户来不及扫码 | foot 缺 `-H` | `foot -a ncm-login -W 80x24 -H /home/dr/.local/bin/ncm-player login` |
 | 想装 `notify-send` / `libnotify-bin` / `mako` / `dunst` 做桌面通知 | 终端流程已能显示全部信息，额外通知守护进程只增加依赖 | 不装；信息直接打印到终端，错误用 `echo "消息" >&2`。误装了 `sudo apt-get remove --purge` 清理 |
 | queue 只入 1 首 / 队列莫名被清空 | `&` 并行 `queue add` 撞 daemon 写锁；直接写 queue.json 会被 daemon 覆盖 | 串行 `ncm-cli queue add --encrypted-id <id> --original-id <id>`；ncm-cli daemon 必须存活（PID `~/.config/ncm-cli/daemon.pid`） |
 | 以为「二维码」是手机 App 扫码、触发频率限制 | ncm-cli 用开放平台 OAuth，返回的是网页短链 `clickableUrl` | 直接用 `ncm-cli login --background` 的网页短链授权，不做手机 App 扫码 |
-| sway reload 后 exec_always 起的进程重复堆积 | 用 `pkill -f` 匹配自身（会把自己的进程组也杀掉） | 改用 systemd --user（幂等 start）；通用规则见 `sway-daemon-persistence` 技能的「sway exec_always 不要用 pkill -f 匹配自身」 |
+| sway reload 后 exec_always 起的进程重复堆积 | 用 `pkill -f` 匹配自身（会把自己的进程组也杀掉） | 改用 systemd --user（幂等 start）；通用规则见 `sway-exec-always-safety` 技能的「唯一推荐路径」节 |
 
 ### ✅ 通用模板：bash 里嵌 Python 一律用环境变量传动态值
 
@@ -736,5 +736,5 @@ cat /tmp/ncm-state.json             # 应有最新状态
 - `references/ncm-cli-backend.md` — 为什么选 ncm-cli 而非 api-enhanced（QR 登录返 800 而非 803 的稳定性问题）
 - `references/ncm-go-binary.md` — `~/.local/bin/ncm` Go 二进制来源（Davied-H/ncm-cli v0.2.1）与安装方式
 - `templates/ncm-player.sh` — 调度器初始脚手架（已落后于部署版本 `~/.local/bin/ncm-player`）
-- `templates/ncm-state-daemon.service` — unit 模板（注意其中的 `PrivateTmp=true` 必须去掉）
+- `templates/ncm-state-daemon.service` — unit 模板（已按实机 unit 去掉 `PrivateTmp=true`）
 - `scripts/install_mpv.py` — mpv 安装脚本

@@ -385,18 +385,18 @@ ncm-cli play --song --encrypted-id <32位hex> --original-id <数字ID>
 | 症状 / 坑 | 原因 | 正确做法 |
 |---|---|---|
 | `ncm: command not found`，或 `ncm state-get fm` 无输出 | `~/.local/bin/ncm` symlink 已删除，状态读取统一走 `ncm-player` | `/home/dr/.local/bin/ncm-player state-get-json <key>`；waybar 用 `ncm-player waybar-play/pl/like/nowplaying` 连续输出子命令 |
-| waybar 点按钮无响应、图标空白，但终端里 ncm-cli 正常 | waybar 直接 `execve` 不走 shell，子进程 PATH 不含 `~/.local/bin`；ncm-cli 的 shebang 是 `#!/usr/bin/env node`，找不到 node → exit 127 被 `2>/dev/null` 吞掉 | 脚本顶部 `export PATH="$HOME/.local/bin:$PATH"`；`NCM_CLI="$HOME/.local/bin/ncm-cli"`；waybar 模块的 exec/on-click 全用绝对路径 |
+| waybar 点按钮无响应、图标空白，但终端里 ncm-cli 正常 | waybar 直接 `execve` 不走 shell，子进程 PATH 不含 `~/.local/bin`；ncm-cli 的 shebang 是 `#!/usr/bin/env node`，找不到 node → exit 127 被 `2>/dev/null` 吞掉 | 脚本顶部 `export PATH="$HOME/.local/bin:$PATH"`；`NCM_CLI="$HOME/.local/bin/ncm-cli"`；waybar 模块的 exec/on-click 全用绝对路径。根因详解见 `ncm-cli-setup` 的「常见坑」表 |
 | `error: unknown command 'song'`（或 playlist/album/search…） | 未登录，资源命令根本没注册 | `ncm-cli login --check`；未登录则 `ncm-cli login --background` 拿网页短链授权，完成后重试 |
 | `unknown option '--id'`（或 `--name`/`--songIds`），exit code 1 无日志 | 动态命令的选项名 = manifest 参数名（camelCase 原样），不认通用别名 | `song *` 用 `--songId`；`playlist get/tracks/add/remove` 用 `--playlistId`（批量用 `--songIdList`）；`playlist create` 用 `--playlistName`；`album *` 用 `--albumId`；`artist songs` 用 `--artistId` |
 | 心动模式返回 HTTP 400 / 空结果 | 缺 `--playlistId`（或红心歌单为空） | `ncm-cli recommend heartbeat --playlistId <红心歌单加密ID> --type fromPlayAll --count 40`；红心歌单 ID 取自 `ncm-cli user favorite` 的 `data.id` |
 | `recommend fm` 返回 HTTP 400 | fm 需要漫游分类接口给出的 `type` + `code`，只传 limit 必失败 | 不用 fm；用 `recommend daily` 或 `recommend heartbeat` |
 | 解析心动模式结果取不到歌 | `data` 是数组而不是字典 | `items = d.get('data', [])`；歌单/搜索才是 `d.get('data', {}).get('records', [])` |
 | `user listen-ranking` / `album collected` 报错缺参数 | `--type/--offset/--limit` 必填 | `listen-ranking --type 0 --offset 0 --limit 50`；`album collected --limit 30 --offset 0` |
-| 所有 ncm 模块同时空白 | daemon 挂了，或 unit 设了 `PrivateTmp=true` 导致 `/tmp/ncm-state.json` 不共享 | `systemctl --user status ncm-state-daemon.service`；unit 去掉 `PrivateTmp=true` |
+| 所有 ncm 模块同时空白 | daemon 挂了，或 unit 设了 `PrivateTmp=true` 导致 `/tmp/ncm-state.json` 不共享 | `systemctl --user status ncm-state-daemon.service`；unit 去掉 `PrivateTmp=true`（详见 `ncm-cli-setup` 的「常见坑」表） |
 | 每次调用 ncm-cli 都慢 ~365ms，轮询把 CPU 烧满 | Node 启动开销 × 高频轮询 | 用 daemon 架构：控制命令结束立即 `sync_state`（0 延迟）+ daemon 每 10s 兜底；waybar 模块读文件，不直接调 ncm-cli |
 | MPRIS 标题显示 `96edd3549b92f30c4d67af168e90b049.mp3` | mpv 播的是 URL，标题取自文件名 | 播放后立即用 mpv IPC 设 `force-media-title`（`ncm-player` 已内置 `mpv_set_title`） |
 | MPRIS 标题闪烁后仍是临时文件名 | 设标题前 `sleep 2`，mpv 还没加载完又覆盖了 | 立即设置、不要 sleep 2s；`~/.config/mpv/mpv.conf` 保持 `idle=yes` |
-| bash 里嵌 python 报语法错误（歌名含 `'`） | 动态值直接插进 python 源码，单引号提前闭合 | 一律用环境变量传值：`NCM_TITLE="$title" python3 -c "import os; v=os.environ['NCM_TITLE']"` |
+| bash 里嵌 python 报语法错误（歌名含 `'`） | 动态值直接插进 python 源码，单引号提前闭合 | 一律用环境变量传值：`NCM_TITLE="$title" python3 -c "import os; v=os.environ['NCM_TITLE']"`。通用模板见 `ncm-cli-setup` 的「通用模板：bash 里嵌 Python 一律用环境变量传动态值」节 |
 | 命令返回"请求总量超限" | 触发接口限流 | 直接告知用户并停止后续步骤 |
 | 启动时提示 `有新版本: 0.1.6 → 0.1.7` | 版本检查提示，不是错误 | 忽略即可；需要时 `ncm-cli upgrade` |
 

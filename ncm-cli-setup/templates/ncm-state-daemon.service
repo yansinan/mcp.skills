@@ -9,7 +9,8 @@ Type=simple
 ExecStart=%h/.local/bin/ncm-player daemon
 Restart=on-failure
 RestartSec=3
-PrivateTmp=true
+# 不要加 PrivateTmp=true —— daemon 写的 /tmp/ncm-state.json 会落进服务私有 /tmp，
+# waybar 读不到 → 所有 ncm 模块同时空白。部署后的实机 unit 也没有这一行。
 
 [Install]
 WantedBy=graphical-session.target

@@ -8,7 +8,7 @@ tags: [litellm, gateway, audit, model, alias, spend-logs, honcho, fleet]
 metadata:
   hermes:
     tags: [litellm, gateway, audit, model, alias, spend-logs, honcho, fleet]
-    related_skills: [llm-gateway-routing-debug, llm-gateway-upgrade, hermes-agent, hermes-moa-advisor-mode]
+    related_skills: [litellm-gateway-ops, hermes-agent, hermes-moa-advisor-mode]
 ---
 
 # LLM Model Usage Audit

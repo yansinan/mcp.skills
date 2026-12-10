@@ -8,7 +8,7 @@ version: 1.2.0
 metadata:
   hermes:
     tags: [litellm, mcp, llm, gateway, proxy, practical-case]
-    related_skills: [llm-gateway-routing-debug, llm-gateway-upgrade, llm-model-usage-audit]
+    related_skills: [litellm-gateway-ops, hermes-agent]
 ---
 
 # LiteLLM MCP 服务配置
