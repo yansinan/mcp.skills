@@ -635,34 +635,13 @@ SWAYSOCK=$(ls -t /run/user/$(id -u)/sway-ipc.*.sock | head -1) waybar -c ~/.conf
 
 ### sway exec_always while 循环进程堆积（ncm-watch 模式）
 
-**核心问题**：sway 用 SIGTERM 杀 `exec_always` 起的 `bash -c '...'` 进程组，当 `bash -c` 内嵌 `while [ -S "$SWAYSOCK" ]; do sleep 2; done` 时——杀的是 bash，但 sleep 在极短的信号窗口期内可能幸存，积累成僵尸进程。
-
-**实际观测**：sway reload 6 次 → 12 个残存 `sh -c bash -c '... while [ -S "$SWAYSOCK" ]...'` 进程。
-
-**修复方案**：抽到独立脚本，`exec_always` 只做 `pkill + exec`：
+当前 `ncm-player daemon` 已内置 sway socket 自发现与退出停服务，**不再需要独立 `ncm-watch` 脚本**。sway 配置只保留幂等启动：
 
 ```bash
-# sway config
-exec_always bash -c 'pkill -x ncm-watch 2>/dev/null; sleep 0.2; exec /home/dr/.local/bin/ncm-watch'
+exec_always systemctl --user start ncm-state-daemon.service
 ```
 
-```bash
-# ~/.local/bin/ncm-watch
-#!/usr/bin/env bash
-set -eo pipefail
-pkill -f "ncm-state-daemon.watch" 2>/dev/null || true
-systemctl --user start ncm-state-daemon.service
-while [ -S "$SWAYSOCK" ]; do sleep 2; done
-systemctl --user stop ncm-state-daemon.service
-```
-
-**`set -u` 陷阱**：`$SWAYSOCK` 在 exec_always 上下文可能**未设置**，`[ -S "$SWAYSOCK" ]` 触发 `-u` 错误直接退出。脚本用 `set -eo pipefail`（无 `-u`）或在访问前检查。
-
-**旧建议修正**：之前声称 "sway reload 自动 SIGTERM 旧的 exec_always 进程组，不需要手动清理"——该结论对 while 循环不成立。sway 的进程组信号对嵌套 bash -c while 模式有遗漏。
-
-**对 waybar 不需要这种脚本化修复**：waybar 没有 while 循环，所以不需要抽独立脚本。但它**仍然需要显式 kill** —— `exec_always exec waybar` 不会 SIGTERM 旧实例，reload 累积（3 次 reload → 6 个进程）。waybar 的正确解法是 `bash -c 'killall -e waybar; ...'` 一条命令包两个实例，见上文 "SWAYSOCK stale env" 节。
-
-> **2026-06-24 已弃用**：此独立脚本模式已合并到 ncm-player daemon 自身。SWAYSOCK 通过文件传递（见下方「sway 退出检测：SWAYSOCK 文件传递」节），systemd 管理单实例，不再需要独立 watch 脚本。
+daemon 每轮扫描 `/run/user/$UID/sway-ipc.*.sock`，socket 消失后退出并停止服务。不要设 `PrivateTmp=true`，也不要回退到 `/tmp/ncm-swaysock` 中转文件。
 
 ### 浮动终端：foot --float flag 不存在
 
