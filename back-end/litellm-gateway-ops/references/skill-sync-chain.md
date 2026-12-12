@@ -16,6 +16,32 @@ LiteLLM 容器: /mcps/hermes-chores.mcp/skills/  → mcpChores 工具列表
 
 关键：`hermes-chores.mcp` 仓库里 `.gitmodules` 声明了 `path = skills` → 同一个 mcp.skills 仓库。所以 X1 的 local_share 和 serverhome 的 skills/ 是**同一个仓库的两个 clone**。
 
+## references 附件怎么读（MCP 侧）
+
+`tools/call` 只返回 SKILL.md 正文，`references/*.md` 不是独立工具。MCP 规范的正统做法是
+resources，但 **Hermes 客户端不消费 resources**（`tools/mcp/connection.py` 对
+`resources/list_changed` 直接 ignored），LiteLLM 侧 resources 也是新特性 → 走工具参数。
+
+mcp-server.py（2026-12-12 起）给带 `references/*.md` 的技能加可选参数 `file`：
+
+```bash
+curl -s -X POST http://serverhome:4000/mcpChores/mcp \
+  -H "x-litellm-api-key: *** $KEY" -H 'Accept: application/json, text/event-stream' \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mcpChores-honcho-memory-ops","arguments":{"file":"cost-tuning.md"}}}'
+```
+
+约定：
+
+| 调用 | 返回 |
+|---|---|
+| `arguments: {}` | SKILL.md 正文（和以前一样） |
+| `arguments: {"file": "cost-tuning.md"}` | 该技能 `references/cost-tuning.md` 全文 |
+| 文件名不存在 / 含 `../` | `isError: true` + 可用清单（穿越被 `is_relative_to` 拦住） |
+
+没有任何 references 的技能，`inputSchema` 保持 `{"type":"object","additionalProperties":false}`，
+工具列表不会为了附件名膨胀（描述里只列前 5 个 + 总数）。
+
 ## 同步步骤
 
 ### 1. X1 提交（**禁止 `git add -A`**）
