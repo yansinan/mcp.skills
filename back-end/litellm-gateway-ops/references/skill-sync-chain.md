@@ -48,6 +48,17 @@ curl -s -X POST http://serverhome:4000/mcpChores/mcp \
 > mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。
 ```
 
+**同一套契约（file / list / grep）已移植到另外两个 MCP 服务**，行为一致：
+
+| 服务 | 服务器脚本 | x1 工作副本 |
+|---|---|---|
+| mcpChores | `hermes-chores.mcp/mcp-server.py` | `~/workspace/hermes-chores.mcp`（skills 是子模块） |
+| mcpSway | `mcpSway/mcpSway-server.py` | `~/workspace/mcpSway`（仓库自带 skills） |
+| mcpCode | `mcpCode/mcp-server.py`（仓库 `code.mcp`） | `~/workspace/code.mcp` |
+
+mcpSway 额外保留旧参数 `ref`（等价 file）与 `list_refs`（正文 + 两段清单）以兼容旧调用。
+三个服务改完都只需 push + serverhome 各自 `git pull`，不用重启 LiteLLM。
+
 ## 同步步骤
 
 ### 1. X1 提交（**禁止 `git add -A`**）
@@ -64,12 +75,20 @@ git add -A back-end/<old-skill-name>             # 明确要删的旧技能
 git diff --cached --name-only | grep -v '<your-keyword>'   # 应为空
 ```
 
-### 2. 推送
+### 2. 推送（先看会带上什么）
+
+**`git push` 推的是整个分支，不只是你这次的提交。** local_share 常年被 curator 自动提交，「ahead N」里混着尚未推送的提交 —— 一次 push 会把它们全部发布到 serverhome 的技能库。推之前逐条查它们有没有删除：
 
 ```bash
-git commit -m 'refactor(skills): ...'
+git log --oneline origin/main..HEAD          # 这次会一并推上去的提交
+for c in $(git rev-list origin/main..HEAD); do
+  d=$(git show --diff-filter=D --name-only --format= $c)
+  [ -n "$d" ] && { echo "^^ $c 含删除，先核对再推"; echo "$d"; }
+done
 git push origin main
 ```
+
+只有「纯内容编辑」的提交可以顺带推；含 `D` 的必须逐个确认是本次要删的旧技能，否则 `git revert` 掉它再推。
 
 ### 3. serverhome 拉取子模块
 
@@ -149,7 +168,7 @@ ssh serverhome 'cd ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp \
 
 `git merge --ff-only` **不会**把子模块工作树切回父仓库 pin 的旧 commit（那会一次性回退所有技能），技能更新仍然单独在 `skills/` 里 `git pull`。别在这层跑 `git submodule update` / `--remote`。
 
-改代码前先在本地用协议流自测，别拿线上当试验场：把 patched `mcp-server.py` 拷到 scratch，在里面 `ln -s <技能库> skills`，喂 `initialize` → `tools/list` → `tools/call` 三段 JSON-RPC，覆盖正常取值、`../SKILL.md` 穿越（应 `isError`）、不存在的文件名（应返回可用清单）三种情况。
+改代码前先在本地用协议流自测，别拿线上当试验场：把 patched `mcp-server.py` 拷到 scratch，在里面 `ln -s <技能库> skills`，喂 `initialize` → `tools/list` → `tools/call` 三段 JSON-RPC，至少覆盖：正常正文、`{"list": true}` 清单、读 `scripts/` 下的文件、裸 basename、向上跳一层的越界路径（应 `isError`）、不存在的文件名（应返回可用清单）、二进制文件（应只报大小）。线上验收直接用 `scripts/mcp-skill-attachments-probe.py`（容器内执行）。
 
 ## 技能放哪个分类目录
 
