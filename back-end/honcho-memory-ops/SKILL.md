@@ -137,6 +137,9 @@ See `references/cost-tuning.md` for the concrete gateway pattern and the tuning 
 
 ## References
 
+Calling this skill through mcpChores (LiteLLM MCP): `tools/call` returns SKILL.md only — pass
+`{"file": "<name>.md"}` to read one of the files below.
+
 - `references/automation-loops.md` — deriver / dream / summarizer / reconciler defaults + trigger logic
 - `references/configuration-reference.md` — full env var tables per feature
 - `references/cost-tuning.md` — where the money goes, tuning ladder, gateway attribution
