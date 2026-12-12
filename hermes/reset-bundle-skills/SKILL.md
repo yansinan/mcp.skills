@@ -180,3 +180,5 @@ hermes skills reset <name> --restore --rebaseline
 ## 参考文件
 
 - `references/batch-reset-bundled-skills.md`：行为边界和语义说明
+
+> mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。

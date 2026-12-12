@@ -421,3 +421,5 @@ https://music.163.com/#/artist?id=<明文ID>
 
 - `references/heart-watcher-auto-refill.md` — ncm-player 心动模式自动续播（heart-watcher 后台循环 + marker 文件控生命周期）
 - `references/mpris-title-fix.md` — MPRIS 歌名修正（force-media-title），修 mpv 直接播音频 URL 导致标题显示文件名
+
+> mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。

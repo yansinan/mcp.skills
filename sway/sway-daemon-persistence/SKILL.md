@@ -778,3 +778,5 @@ s.sendall(header + payload)
 - `man systemd.unit` — `BindsTo=`、`PartOf=`、`Restart=` 语义
 - `man sway` — `exec` vs `exec_always` 区别
 - `man 5 systemd.service` — `Type=simple` / `Type=forking` 行为
+
+> mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。

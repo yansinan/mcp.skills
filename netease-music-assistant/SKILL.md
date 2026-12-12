@@ -335,3 +335,5 @@ ncm-cli playlist get --playlistId <歌单加密ID> --output json
    - 检查方法：`crontab -l`
    - 注册方法：`(crontab -l 2>/dev/null; echo "分 时 * * * /usr/local/bin/node /path/to/main.js 场景") | crontab -`
    - 验证方法：再次执行 `crontab -l` 确认新任务存在
+
+> mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。

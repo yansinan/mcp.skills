@@ -1,14 +1,14 @@
 ---
 name: litellm-gateway-ops
 description: "Operate and troubleshoot the LiteLLM gateway."
-version: 2.0.0
+version: 2.4.0
 author: hermes
 license: MIT
 tags: [litellm, gateway, proxy, mcp, routing, upgrade, audit, openai-api, llm]
 metadata:
   hermes:
     tags: [litellm, gateway, proxy, mcp, routing, upgrade, audit, openai-api, llm]
-    related_skills: [hermes-agent, nginx-subpath-publishing, hermes-moa-advisor-mode]
+    related_skills: [hermes-agent, nginx-subpath-publishing, hermes-moa-advisor-mode, honcho-memory-ops]
 ---
 
 # LiteLLM 网关运维（合并版）
@@ -23,6 +23,7 @@ metadata:
 |---|---|
 | 要给 LiteLLM 加 MCP 服务器（StepFun/DeepSeek/MiniMax/自建） | §1 + `references/mcp-body.md` |
 | MCP 注册成功但工具列表为空 / 工具调不通 | §1 的三条致命坑 |
+| 要把技能加进 / 搬进 mcpChores（含 references 怎么读） | §1 的「技能库」段 + `references/skill-sync-chain.md` |
 | 模型直连正常、走网关就坏（图片丢失、参数被丢、空流） | §2 + `references/routing-body.md` |
 | 要换模型版本 / 改 fallback / 换调用方配置 | §2 的「改哪个层」表 |
 | 要把 fallback 链分层（先跳 A、A 再跳 B）/ 把组改名但旧名继续可用 | §2 的「fallback 链与组别名」+ `references/routing-fallback-chain-and-alias.md` |
@@ -30,6 +31,12 @@ metadata:
 | 要清理 free 组 / 找免费模型 / 换 Honcho embedding | `references/model-free-and-embedding-audit.md` |
 | 要升级 LiteLLM 版本 | §3 + `references/upgrade-body.md` |
 | 问「某个槽位/服务实际用的是哪个模型」 | §4 + `references/audit-body.md` |
+| 问「谁在烧 token / 谁在花钱」，或某个服务消耗异常 | §4 的「按钱排序」+ `references/audit-body.md` 的 4b/4c |
+| 问「某个时间段（某天某小时）是谁在消费」/ 查某次费用尖峰 | §4 的「按时间窗归因」+ `references/audit-body.md` 的 4e |
+| 要按功能拆分归因（同一别名被多个槽位共用） | §4 + `references/audit-body.md` 的 4c/4d |
+| 要把某个服务的花费从其他消费者中隔离出来（共用一个注入 key） | §4 的「计量隔离」+ `references/audit-body.md` 的 4d |
+| 要确认「某服务是否彻底不再使用某 provider」/ 查失败记录 | §4 的「彻底不用 X 模型」+ `references/audit-body.md` 的 4f |
+| 问「某服务的自动化任务有哪些」/ 为什么凌晨花钱最多 | §4 的「夜间尖峰多是空闲门控批处理」+ `references/audit-honcho-service-model-config.md` 的 Scheduled automation |
 | 选 chat/completions vs responses，或查端点弃用时间 | §5 + `references/api-body.md` |
 
 ---
@@ -62,7 +69,9 @@ metadata:
 
 **`docker compose up -d` 不会因 config.yaml 内容变化而重建**（bind mount），必须 `docker restart` 或 `--force-recreate`。
 
-**但技能库不同：改 `mcps/hermes-chores.mcp/skills/` 下的技能不用重启。** mcpChores 每次 `tools/list` 都重新扫目录，文件一落地下一次列举就是新的。技能从 X1 到 LiteLLM 的完整同步链（含提交纪律与合并流程）：`references/skill-sync-chain.md`。
+**但技能库不同：改 `mcps/hermes-chores.mcp/skills/` 下的技能不用重启。** mcpChores 每次 `tools/list` 都重新扫目录，文件一落地下一次列举就是新的。技能从 X1 到 LiteLLM 的完整同步链（含提交纪律、分类约定、父仓库与子模块分开发布、验收脚本）：`references/skill-sync-chain.md`。
+
+**技能的 `references/*.md` 不走 MCP resources，走工具参数。** `tools/call` 只返回 SKILL.md 正文；要读附件就带可选参数 `file`（`{"file":"cost-tuning.md"}`），路径穿越由 `is_relative_to` 拦住。别为 resources 做实现——Hermes 客户端不消费它（`tools/mcp/connection.py` 对 `resources/list_changed` 直接 ignored），模型也看不到；加 `inputSchema` 属性才是模型真能调到的那个口。附件名不要全量写进 schema 描述（工具列表每轮进上下文），列前几个 + 总数，传错名字时返回完整清单。
 
 **合并/拆分技能时注意：mcpChores 把任何含 `SKILL.md` / `index.md` / `README.md` 的子目录都注册成一个独立工具。** 所以把多个技能并成一个时，references 里**不能**留 `README.md` 或 `index.md`，否则一次合并会在工具列表里凭空多出几个条目。合并前先跑：
 
@@ -110,6 +119,8 @@ find <new-skill-dir> -mindepth 2 \( -name README.md -o -name index.md \)
 
 `/model/update` 对 config 来源的模型会**删掉组并让调用方瘫痪**（`400 Can't edit model...`，此时 deployment 已从 registry 消失）。
 
+**改完 config.yaml 不要立刻验收，热加载是延迟的。** 实测新写的 `router_settings.fallbacks` 在 8 秒后查 `/fallback/<组>` 仍是 404 般的旧值，约 45 秒后才出现。验证要**轮询等到生效**（隔几十秒重查一次），别在第一次未命中就判定「配置写错」并回滚一个本来正确的改动。
+
 **改前缀只动一行**：`deepseek/deepseek-flash` → `openai/deepseek-flash` 能让原生 `deepseek_web_search` 工具透传；`model_name` 保持不变，所以 fallback 和所有调用方都不用改。
 
 ### fallback 链与组别名
@@ -155,11 +166,25 @@ find <new-skill-dir> -mindepth 2 \( -name README.md -o -name index.md \)
 
 **只有 L4 陈述事实。** 只审计 `auxiliary.*` 的答案一定是错的 —— 还有 `model.default`、`fallback_providers[]`、`moa.presets.*.reference_models[]`、`moa.presets.*.aggregator`。
 
+**按 api_key 归因前先看 nginx。** 反代若用 `proxy_set_header Authorization ""` + 固定 `Bearer <key>` 按 location 注入鉴权，那么该 location 后面所有消费者都记在同一个 key 上，spend log 按 key 分不出谁是谁。先 `grep -nE 'location /|proxy_set_header Authorization' <site conf>`，再决定按 key 还是按 `model_group` 归因。
+
+**要分离就得建专用 location，而不是找设置项。** 被串到一个 key 上的服务，客户端侧没有可以改的开关 —— 改的是反代：给该服务一个专用 path（注入它自己的 key），客户端每个槽位的 base URL 指到这条 path 下。加路径分段还能白得每个槽位的**调用次数**（读 proxy access log），不需要动网关。双管齐下：专用 key 管花费隔离，路径分段管功能归属。配方与 rewrite 陷阱：`references/audit-body.md` 的 4d。
+
+**按钱排序，不按 token 排序。** token 占比和 spend 占比能差一个数量级（实测某服务占 2.7% token / 24.9% spend：小流量走贵链路，免费组吃掉了绝大部分 token）。回答「谁在烧钱」必须 `order by sum("spend") desc`，同时看**单次平均 token** —— 均值远高于同类（如 21k vs 2k）是 prompt 过大，不是调用过多。反过来，一个组 token 极高但花费近零，多半是大部分流量走了免费上游：要 `group by "model"` 拆开看可计费的那部分，否则免费负载会被误报成最大消费者。
+
+**问「某段时间是谁消费的」，按 `metadata->>'user_agent'` 归因，不要只按 key 或 model_group。** 一把网关 key 后面常同时挂着多个调用方（agent、CLI harness、探针脚本、记忆服务），key 和 model_group 都只能给出它们的合计。`LiteLLM_SpendLogs.metadata` 里的 `user_agent` 才是能点名到「谁」的那一层，同层还有 `actor_agent_id`、`requester_ip_address`、`user_api_key_alias`。周榜的第一名往往不是某个小时的第一名 —— 必须先按小时分桶再下结论，否则会把三个不同工作负载当成一个服务异常。
+
+**「某服务已彻底不用 X 模型」必须顺着 fallback 链走完全程，不能只查该服务自己的配置。** 服务 env 里 0 处引用只证明它**不主动指向** X：网关的降级链若含中间组（`A → stepfun → deepseek-v4-flash`），双重故障时流量仍会落到 X。要么改链，要么如实说「仅在兜底时可达」，别报成「完全解耦」。验收顺序：服务生效 env → `.env` 未注释行 → 该组 `/fallback` → 逐跳追到终点。
+
+**夜里花钱最多 ≠ 有人在用；先找空闲门控的批处理任务。** 记忆类服务的后台整理（Honcho 的 dream 是典型）通常三重门槛：攒够 N 条新数据 + 距上次 ≥ H 小时 + 连续空闲 M 分钟。白天用户一直在用，空闲条件永远不满足，于是整晚攒着、凌晨一次性炸开——表现为「凌晨某小时调用数是白天 5 倍」。看到这种形状先查批处理门槛，不要当成流量异常或攻击。同理，这类任务的输入池只增不减，同样频次下成本随时间单调上升：一个跑很久的服务「最近变贵了」多半是池子变大，不是配置漂移。要判定就先查任务清单和门槛值，再谈调参。
+
+**返回「失败」结论前先找到真正写失败记录的表。** 网关可能建了错误日志表却从未写入（空表），失败统计另有专表；容器日志有保留期。详见 `references/audit-body.md` 的 4f，别拿空表当「零失败」。
+
 DB 里的 model 行是**加密的**（`LITELLM_SALT_KEY`），读 `LiteLLM_ProxyModelTable` 得到的是密文，用 `/model/info`。
 
 **删一个模型组之前，把同一套枚举反过来跑一遍**：在调用方 config、服务容器 env、网关 config 里 grep 这个名字，确认零引用再删。名字还被人用着就删，调用方会在下一次请求时静默失败。
 
-→ 完整内容：`references/audit-body.md`；审计脚本：`scripts/audit-spend_log_alias_audit.sh`
+→ 完整内容：`references/audit-body.md`；审计脚本：`scripts/audit-spend_log_alias_audit.sh`（别名→上游）；时间窗归因脚本：`scripts/audit-spend_window_by_caller.sh <start_utc> <end_utc> [offset]`；记忆服务的槽位映射与定时任务节奏：`references/audit-honcho-service-model-config.md`
 
 ---
 
@@ -182,11 +207,18 @@ DB 里的 model 行是**加密的**（`LITELLM_SALT_KEY`），读 `LiteLLM_Proxy
 
 - **永不重启你自己正在经过的网关**；把重启交给用户并给出确切命令
 - **诊断不写配置**；交付证据 + 候选修复，收尾确认零改动、删掉所有探针脚本
+- **用户说「先出方案」就只出方案** —— 调查可以读、可以查库，但不动 nginx/`.env`/config；把「改什么、中断多久、怎么回滚」列清楚等批准
+- **归因结论要标明数据源层**：`model_group` 是别名、`model` 是上游、`api_key` 是入口；三者混着说等于没结论
 - **先 prove 再 mutate**；每个验收项要有变更前基线
 - **改一个组的名字/类型时，先确认用户要的是哪一种**：「改成 X 形态」= 原地改一行、名字不动；「换成 X」= 退役旧名并迁移所有引用。搞反了要用户发回来返工
 - **退役一个组前，先 grep 全文件所有引用**（`router_settings.fallbacks` 里的目标也算）并**在同一次编辑里**改掉；改完还引用旧名 = 重启后降级链指向不存在的组
 - **`hermes config check` 不验证你的编辑**（会报一堆无关 provider 的缺 key），用 `config get` + 真请求
+- **验证反代路由时必须钉 Host 头**：`curl -H "Host: <server_name>" http://127.0.0.1/<path>`。多 vhost 主机上 `127.0.0.1` 会命中另一个 server block 返回裸 nginx 404，让你误判自己的改动坏了（连没动过的正常路径也会一起 404）。先测一条已知可用的兄弟路径：它也 404 → 问题在 vhost 不在改动
+- **容器 `.env` 改了不重建等于没改**：`docker compose up -d <service>` 才会让新 env 进容器；验收读 `docker inspect <container>` 里的实际值，不要读 `.env` 文件
+- **重建容器会连它自己的 json-file 日志一起清掉**，重启也会把 `docker logs --since` 能回溯的范围截断到本次启动。要事后取证就在 recreate 之前导出；要长期留证就挂载日志文件 + logrotate，别依赖 `docker logs`。**改 env 前先想清楚：这次重建会不会毁掉你正要查的证据**
 - **配额 429 不是路由 bug** —— 报配额、修 fallback，别趁机换模型代次
 - **别用 `pgrep -f <pattern>` 判断后台任务是否在跑** —— pattern 常同时出现在你起的
   wrapper shell 命令行里，看起来「永远在运行」。用 `process_manage poll` 或读它写的日志
 - **别用 shell 管道聚合几万行 JSON 日志** —— 会超时；用 `execute_code` 读文件算分位数
+
+> mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。

@@ -22,3 +22,5 @@ PYTHONPATH=/home/dr/.hermes/hermes-agent \
 ```
 
 Dry-run: append `--dry-run`. Inspect drift: `hermes skills list-modified`.
+
+> mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。

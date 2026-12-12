@@ -92,3 +92,5 @@ python3 /home/dr/.local/bin/waybar-headroom-stats.py | python3 -m json.tool
 ```
 
 Tooltip 调试见 `references/tooltip-debugging.md`（Pango 标记、tag 平衡、hover 覆盖问题排查）。
+
+> mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。

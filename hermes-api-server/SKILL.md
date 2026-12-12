@@ -405,3 +405,5 @@ ssh x1tablet 'journalctl --user --since "10 min ago" | grep -iE "api_server|plac
 ### 准备 MCP
 
 这个 skill 的结构（SKILL.md + 自包含 Python 脚本 + reference docs）已经设计成 MCP-ready。Python 脚本可以注册为 MCP tool 的 backend——每个 `HermesClient` 方法对应一个 MCP tool。
+
+> mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。

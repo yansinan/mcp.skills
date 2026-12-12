@@ -22,25 +22,31 @@ LiteLLM 容器: /mcps/hermes-chores.mcp/skills/  → mcpChores 工具列表
 resources，但 **Hermes 客户端不消费 resources**（`tools/mcp/connection.py` 对
 `resources/list_changed` 直接 ignored），LiteLLM 侧 resources 也是新特性 → 走工具参数。
 
-mcp-server.py（2026-12-12 起）给带 `references/*.md` 的技能加可选参数 `file`：
+mcp-server.py（2026-12-12 起）给所有带附件的技能加两个可选参数：`file` 与 `list`。
+附件 = 技能目录下除 SKILL.md 之外的**全部文件**（references/ scripts/ templates/ assets/ …）。
 
 ```bash
 curl -s -X POST http://serverhome:4000/mcpChores/mcp \
   -H "x-litellm-api-key: *** $KEY" -H 'Accept: application/json, text/event-stream' \
   -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mcpChores-honcho-memory-ops","arguments":{"file":"cost-tuning.md"}}}'
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mcpChores-honcho-memory-ops","arguments":{"list":true}}}'
 ```
-
-约定：
 
 | 调用 | 返回 |
 |---|---|
 | `arguments: {}` | SKILL.md 正文（和以前一样） |
-| `arguments: {"file": "cost-tuning.md"}` | 该技能 `references/cost-tuning.md` 全文 |
-| 文件名不存在 / 含 `../` | `isError: true` + 可用清单（穿越被 `is_relative_to` 拦住） |
+| `arguments: {"list": true}` | 全部附件清单：相对路径 + 字节数（自动发现，无需先猜文件名） |
+| `arguments: {"file": "references/cost-tuning.md"}` | 该附件全文；只写 `cost-tuning.md` 也行（后缀唯一时自动匹配） |
+| 文件名不存在 / 含 `../` | `isError: true` + 可用清单（`is_relative_to` 拦住穿越；非文本文件只报大小） |
 
-没有任何 references 的技能，`inputSchema` 保持 `{"type":"object","additionalProperties":false}`，
-工具列表不会为了附件名膨胀（描述里只列前 5 个 + 总数）。
+没有任何附件的技能，`inputSchema` 保持 `{"type":"object","additionalProperties":false}`，
+工具列表不会为了附件名膨胀（描述里只列前 4 个 + 总数，其余靠 `list` 自取）。
+
+技能正文统一带一行提示（`SKILL.md` 末尾），让模型知道有这个通道：
+
+```
+> mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。
+```
 
 ## 同步步骤
 
@@ -76,25 +82,37 @@ ssh serverhome 'cd ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills \
 
 ### 4. 验证（不能只看文件在不在）
 
-mcpChores 是 stdio 服务，LiteLLM 会缓存工具列表。真正的验证是**走 LiteLLM 的 REST 接口列工具 + 真调一次**：
+验证要**走该 server 的原生 MCP 端点** `/{server}/mcp`，不要用 `/mcp-rest/tools/call` —— 对 stdio server 它不保证可用（可能回 `Tool config not found`）。容器内跑：
 
 ```bash
-# 列工具，按 server_name 过滤
-docker exec litellm python3 -c "
-import os,json,urllib.request
-H={'Authorization':'Bearer '+os.environ['LITELLM_MASTER_KEY']}
-d=json.loads(urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:4000/mcp-rest/tools/list',headers=H)).read())
-for t in d.get('tools',[]):
-    if (t.get('mcp_info') or {}).get('server_name')=='mcpChores' and 'litellm' in t.get('name',''):
-        print(t['name'], (t.get('mcp_info') or {}).get('server_id'))"
+docker exec -i litellm python3 - <<'PY'
+import json, os, urllib.request
+U = "http://127.0.0.1:4000/mcpChores/mcp"
+H = {"x-litellm-api-key": "Bearer " + os.environ["LITELLM_MASTER_KEY"],
+     "Content-Type": "application/json",
+     "Accept": "application/json, text/event-stream"}
 
-# 真调一次，确认返回的是技能正文而不是错误
-curl -s -X POST http://127.0.0.1:4000/mcp-rest/tools/call \
-  -H "Authorization: Bearer ***" -H 'Content-Type: application/json' \
-  -d '{"server_id":"<上一步的 server_id>","name":"<skill-name>","arguments":{}}'
+def rpc(method, params, rid):
+    body = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}
+    q = urllib.request.Request(U, data=json.dumps(body).encode(), headers=H)
+    raw = urllib.request.urlopen(q, timeout=60).read().decode("utf-8", "replace")
+    for line in raw.splitlines():
+        if line.startswith("data:"):
+            return json.loads(line[5:].strip())
+    return json.loads(raw)
+
+rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                   "clientInfo": {"name": "probe", "version": "1"}}, 1)
+tools = rpc("tools/list", {}, 2)["result"]["tools"]
+print("工具数", len(tools), [t["name"] for t in tools if "<skill>" in t["name"]])
+print(rpc("tools/call", {"name": "mcpChores-<skill>", "arguments": {"file": "<ref>.md"}}, 3)
+      ["result"]["content"][0]["text"][:80])
+PY
 ```
 
-**不需要重启 LiteLLM** —— 工具列表是按需拉取的，文件更新后下一次 `tools/list` 就能看到。这一点和 `mcp_servers` 配置变更（必须重启）不同。
+验收三条：① 工具数 = `find skills -name SKILL.md -not -path './.archive/*' | wc -l`；② 新技能在列表里且 schema 带 `file`；③ `arguments:{}` 与 `arguments:{"file":"<ref>.md"}` 都返回正文（后者证明 references 通道通）。
+
+**不需要重启 LiteLLM** —— 工具列表和工具正文都是按需读取；`mcp-server.py` 的代码改动同样在下一次请求就生效（stdio 子进程按需拉起）。这一点和 `mcp_servers` 配置变更（必须重启）不同。
 
 ## 坑
 
@@ -113,6 +131,31 @@ git ls-tree -d --name-only HEAD back-end/     # 远端 back-end 下实际有哪�
 ```
 
 发现已并入但未删的名字，再 `git add -A back-end/<old-name>` 单独提交。
+
+## 改 mcp-server.py（父仓库，不是子模块）
+
+技能内容在子模块 `skills/`，`mcp-server.py` 在父仓库 `hermes-chores.mcp`。两者分开发布：
+
+```bash
+# X1：父仓库工作树里长期有 M .gitmodules / M skills，只 add 目标文件
+cd ~/workspace/hermes-chores.mcp
+git add mcp-server.py && git diff --cached --name-status   # 只应出现这一行
+git commit -m 'feat(mcp-server): ...' && git push origin main
+
+# serverhome：父仓库 fast-forward 只更新工作树文件
+ssh serverhome 'cd ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp \
+  && git fetch -q origin && git merge --ff-only origin/main'
+```
+
+`git merge --ff-only` **不会**把子模块工作树切回父仓库 pin 的旧 commit（那会一次性回退所有技能），技能更新仍然单独在 `skills/` 里 `git pull`。别在这层跑 `git submodule update` / `--remote`。
+
+改代码前先在本地用协议流自测，别拿线上当试验场：把 patched `mcp-server.py` 拷到 scratch，在里面 `ln -s <技能库> skills`，喂 `initialize` → `tools/list` → `tools/call` 三段 JSON-RPC，覆盖正常取值、`../SKILL.md` 穿越（应 `isError`）、不存在的文件名（应返回可用清单）三种情况。
+
+## 技能放哪个分类目录
+
+按性质选分类：后端服务运维（LiteLLM / Honcho / Headroom / 花费审计）→ `back-end/`；Hermes 自身运维 → `hermes-chores/`；桌面/Wayland → `sway/`。
+
+**工具名就是目录名**（`back-end/honcho-memory-ops` → 工具 `honcho-memory-ops`），所以给技能改名等于给工具改名，所有调用方会断。搬技能只搬目录、不改名。
 
 ## 子模块落后是常态
 

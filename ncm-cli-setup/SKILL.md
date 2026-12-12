@@ -738,3 +738,5 @@ cat /tmp/ncm-state.json             # 应有最新状态
 - `templates/ncm-player.sh` — 调度器初始脚手架（已落后于部署版本 `~/.local/bin/ncm-player`）
 - `templates/ncm-state-daemon.service` — unit 模板（已按实机 unit 去掉 `PrivateTmp=true`）
 - `scripts/install_mpv.py` — mpv 安装脚本
+
+> mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。

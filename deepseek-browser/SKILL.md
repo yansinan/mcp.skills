@@ -90,3 +90,5 @@ For question "开源语音 AI 项目有哪些比较流行？请搜索后列出 3
 - [ ] URL changed to `/a/chat/s/<new-uuid>`
 - [ ] `.ds-markdown` elements contain the answer
 - [ ] Source links extracted via `scripts/extract_deepseek.py`
+
+> mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。
