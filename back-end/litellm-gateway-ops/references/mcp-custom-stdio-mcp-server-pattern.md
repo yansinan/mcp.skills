@@ -73,6 +73,60 @@ InitializeResult 必须包含三个字段：
 
 `content` 是数组，目前常用 `{"type": "text", "text": "..."}` 格式。
 
+## 附件通道：file / list / grep（技能库必备）
+
+`tools/call` 只回正文的话，references/ 对调用方等于不存在。**不要用 MCP resources 补这个洞** ——
+Hermes 客户端不消费（`tools/mcp/connection.py` 对 `resources/list_changed` 直接 ignored），
+模型侧只看得见 `inputSchema` 里的参数。把附件做成工具的**可选参数**：
+
+| 参数 | 返回 |
+|---|---|
+| `{"list": true}` | 附件清单：相对路径 + 字节数 |
+| `{"file": "references/x.md"}` | 附件全文；只写 basename 时按后缀唯一匹配 |
+| `{"grep": "正则"}` | 附件内容检索：`路径:行号: 内容`，封顶 60 行 |
+
+附件 = 技能目录下除正文文件之外的**全部**文件（references/ scripts/ templates/ 都算）：
+
+```python
+files = sorted(
+    str(p.relative_to(skill_dir))
+    for p in skill_dir.rglob("*")
+    if p.is_file() and p != body_file and ".git" not in p.parts
+)
+```
+
+`inputSchema` 只列前 4 个附件名 + 总数，别全量展开 —— `tools/list` 每轮都进模型上下文，
+几十个技能 × 几十个文件名会把提示塞满；完整清单让模型自己 `list` 取。没有附件的技能写
+`{"type": "object", "additionalProperties": false}`。
+
+```python
+if args.get("list"):
+    lines = [f"{f}\t{(skill_dir / f).stat().st_size} B" for f in files]
+    return {"content": [{"type": "text", "text": f"附件 {len(files)} 个：\n" + "\n".join(lines)}]}
+
+if args.get("grep"):
+    rx = re.compile(args["grep"])                      # re.error → isError 结果，别抛
+    hits = [f"{rel}:{i}: {line.strip()[:200]}"
+            for rel in files
+            for i, line in enumerate(Path(skill_dir, rel).read_text("utf-8").splitlines(), 1)
+            if rx.search(line)][:60]
+    return {"content": [{"type": "text", "text": "\n".join(hits) or "未命中"}]}
+
+wanted = (args.get("file") or "").strip()
+target = (skill_dir / wanted).resolve()
+if not (target.is_relative_to(skill_dir) and target.is_file()):
+    hits = [f for f in files if f == wanted or f.endswith("/" + wanted)]
+    if len(hits) == 1:
+        target = (skill_dir / hits[0]).resolve()
+```
+
+硬规则：
+
+- `file` 先 `resolve()` 再 `is_relative_to(skill_dir)`，挡住 `../` 与指向目录外的符号链接
+- 读到二进制只回字节数（`UnicodeDecodeError`），不要抛异常打断 stdio 循环
+- 非法正则回 `isError: true`（规范 2025-11-25 «Tools» 的 Tool Execution Errors），让模型自己改写法重试
+- **升级已有服务保留旧参数**：mcpSway 早期用 `ref` / `list_refs`，映射到 `file` / 正文+两段清单，旧调用方不断
+
 ## 完整主循环骨架（含初始化握手）
 
 ```python
@@ -183,6 +237,11 @@ docker compose restart litellm
 
 **如果当前 Agent 正通过此 LiteLLM 获取推理** → 不能重启。做好配置修改后告知用户手动操作的步骤。
 
+**但只改 stdio server 的代码或 skills 内容不用重启。** 子进程按请求拉起，`tools/list` 每次重扫
+目录、`tools/call` 每次重读文件，落地即生效——实测拉下新的 `mcp-server.py` 后下一次列举就是
+新 `inputSchema`，改 SKILL.md 正文也是下一次调用就变。需要重启的只有 `mcp_servers:` 配置本身。
+所以「改了服务端代码」不是重启容器的理由，先拉代码 + 走原生端点验证。
+
 ## 通过 LiteLLM 验证部署
 
 注册到 LiteLLM 并重启后，通过以下命令验证 STDIO 服务器是否正常工作。
@@ -253,9 +312,14 @@ curl -s -X POST "http://litellm:4000/{server_name}/mcp" \
 
 配置了 `allow_all_keys: true` 时，任何有效的 LiteLLM 虚拟 key 均可访问，无需额外的 `object_permission`。完全不传 key 会返回 `MCP request failed`。
 
-## 文件传输到远程服务器
+## 部署到远程主机
 
-向运行 LiteLLM 的远程主机部署自建 MCP 服务器脚本时：
+这些技能库服务本身就是 git 仓库（`hermes-chores.mcp` / `mcpSway` / `code.mcp`）：改完
+commit + push，宿主机上 `cd ~/workspace/liteLLM.docker/mcps/<repo> && git fetch &&
+ git merge --ff-only origin/main` 即可。**父仓库与子模块要分别拉** —— superproject 的
+fast-forward 不会移动子模块工作树（对 `skills/` 是好事，符合「只更新 server 代码」的预期）。
+
+一次性脚本、没有仓库时再走下面的传输方式：
 
 1. **优先用 `scp`** — 避免 heredoc 引号转义问题
    ```bash

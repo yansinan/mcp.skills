@@ -40,6 +40,20 @@ Value must be a positive finite number of seconds or startup fails naming the of
 Startup warns when a non-empty `LLM_{TRANSPORT}_API_KEY` exists but no workload uses that
 transport — it logs the setting name, never the value, and does not block startup.
 
+### LLM (global call budgets — prefix `LLM_`)
+
+These are not per-feature; they cap bytes/tokens across every model call. They live in
+`LLMSettings`, not in a feature section, so the env name is `LLM_<KEY>`:
+
+| Setting | Default | Note |
+|---|---|---|
+| `LLM_DEFAULT_MAX_TOKENS` | `2500` | fallback completion cap when a feature does not set one |
+| `LLM_MAX_TOOL_OUTPUT_CHARS` | `10000` | truncates every tool result (search hits, error text) before it enters the prompt — see cost-tuning for the ~3–12% real effect of halving it |
+| `LLM_MAX_MESSAGE_CONTENT_CHARS` | `2000` | caps a single message preview inside tool results |
+
+Gotcha: the env var is `LLM_MAX_TOOL_OUTPUT_CHARS`, **not** `MAX_TOOL_OUTPUT_CHARS`. Dropping the
+`LLM_` prefix sets nothing and does not warn.
+
 ---
 
 ## Deriver

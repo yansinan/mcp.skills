@@ -36,6 +36,7 @@ metadata:
 | 要按功能拆分归因（同一别名被多个槽位共用） | §4 + `references/audit-body.md` 的 4c/4d |
 | 要把某个服务的花费从其他消费者中隔离出来（共用一个注入 key） | §4 的「计量隔离」+ `references/audit-body.md` 的 4d |
 | 要确认「某服务是否彻底不再使用某 provider」/ 查失败记录 | §4 的「彻底不用 X 模型」+ `references/audit-body.md` 的 4f |
+| 某个组花费一直记 $0 / 要给它补价格 / 供应商按人民币计且分高峰闲时 / 订阅套餐（Token·Credit Plan）怎么折算 | §4 + `references/audit-body.md` 的 4g |
 | 问「某服务的自动化任务有哪些」/ 为什么凌晨花钱最多 | §4 的「夜间尖峰多是空闲门控批处理」+ `references/audit-honcho-service-model-config.md` 的 Scheduled automation |
 | 选 chat/completions vs responses，或查端点弃用时间 | §5 + `references/api-body.md` |
 
@@ -71,7 +72,17 @@ metadata:
 
 **但技能库不同：改 `mcps/hermes-chores.mcp/skills/` 下的技能不用重启。** mcpChores 每次 `tools/list` 都重新扫目录，文件一落地下一次列举就是新的。技能从 X1 到 LiteLLM 的完整同步链（含提交纪律、分类约定、父仓库与子模块分开发布、验收脚本）：`references/skill-sync-chain.md`。
 
-**技能的 `references/*.md` 不走 MCP resources，走工具参数。** `tools/call` 只返回 SKILL.md 正文；要读附件就带可选参数 `file`（`{"file":"cost-tuning.md"}`），路径穿越由 `is_relative_to` 拦住。别为 resources 做实现——Hermes 客户端不消费它（`tools/mcp/connection.py` 对 `resources/list_changed` 直接 ignored），模型也看不到；加 `inputSchema` 属性才是模型真能调到的那个口。附件名不要全量写进 schema 描述（工具列表每轮进上下文），列前几个 + 总数，传错名字时返回完整清单。
+**技能附件不走 MCP resources，走工具参数。** `tools/call` 只返回正文；附件（技能目录下除正文外的**全部文件**：references/ scripts/ templates/）靠三个可选参数取：
+
+| 参数 | 用途 |
+|---|---|
+| `{"list": true}` | 全部附件清单（相对路径 + 字节数）——模型不用先猜文件名 |
+| `{"file": "references/x.md"}` | 单个附件全文；可只写 `x.md`（后缀唯一时自动匹配） |
+| `{"grep": "正则"}` | 附件内容检索，`路径:行号: 内容`，封顶 60 行、每行 200 字符 |
+
+别为 resources 做实现——Hermes 客户端不消费它（`tools/mcp/connection.py` 对 `resources/list_changed` 直接 ignored），模型也看不到；加 `inputSchema` 属性才是模型真能调到的那个口。schema 里附件名不要全量列（工具列表每轮进上下文），列前 4 个 + 总数即可，完整清单靠 `list` 自取。`file` 必须做 `is_relative_to(技能目录)` 校验（拦越界路径与符号链接），二进制只报大小别抛异常；`grep` 的非法正则回 `isError: true` 让模型改写法。现成验收脚本：`scripts/mcp-skill-attachments-probe.py`。
+
+**这套契约三个自建 stdio 服务共用：mcpChores、mcpSway、mcpCode。** 它们是三个独立仓库（`~/workspace/hermes-chores.mcp`、`~/workspace/mcpSway`、`~/workspace/code.mcp`），能力要一起改——只改 mcpChores 会留下两个残缺服务。移植时保留旧参数（mcpSway 的 `ref` / `list_refs` 映射到 `file` / 正文+两段清单），旧调用方不断。
 
 **合并/拆分技能时注意：mcpChores 把任何含 `SKILL.md` / `index.md` / `README.md` 的子目录都注册成一个独立工具。** 所以把多个技能并成一个时，references 里**不能**留 `README.md` 或 `index.md`，否则一次合并会在工具列表里凭空多出几个条目。合并前先跑：
 
@@ -180,7 +191,7 @@ find <new-skill-dir> -mindepth 2 \( -name README.md -o -name index.md \)
 
 **返回「失败」结论前先找到真正写失败记录的表。** 网关可能建了错误日志表却从未写入（空表），失败统计另有专表；容器日志有保留期。详见 `references/audit-body.md` 的 4f，别拿空表当「零失败」。
 
-DB 里的 model 行是**加密的**（`LITELLM_SALT_KEY`），读 `LiteLLM_ProxyModelTable` 得到的是密文，用 `/model/info`。
+DB 里的 model 行是**加密的**（`LITELLM_SALT_KEY`），读 `LiteLLM_ProxyModelTable` 得到的是密文，用 `/model/info`。**但 `model_info` 这一列是明文 JSONB** —— 价格字段就在里面，可以直接 SQL 改（`litellm_params` 才是加密的那半边）。某组花费一直显示 `$0` 不是免费，是没配价；补价方法见 `references/audit-body.md` 的 4g。
 
 **删一个模型组之前，把同一套枚举反过来跑一遍**：在调用方 config、服务容器 env、网关 config 里 grep 这个名字，确认零引用再删。名字还被人用着就删，调用方会在下一次请求时静默失败。
 
@@ -217,6 +228,9 @@ DB 里的 model 行是**加密的**（`LITELLM_SALT_KEY`），读 `LiteLLM_Proxy
 - **容器 `.env` 改了不重建等于没改**：`docker compose up -d <service>` 才会让新 env 进容器；验收读 `docker inspect <container>` 里的实际值，不要读 `.env` 文件
 - **重建容器会连它自己的 json-file 日志一起清掉**，重启也会把 `docker logs --since` 能回溯的范围截断到本次启动。要事后取证就在 recreate 之前导出；要长期留证就挂载日志文件 + logrotate，别依赖 `docker logs`。**改 env 前先想清楚：这次重建会不会毁掉你正要查的证据**
 - **配额 429 不是路由 bug** —— 报配额、修 fallback，别趁机换模型代次
+- **同一个供应商的国内版和海外版是两套计费体系**：同一套餐名，币种、Credit 换算率、档位表都不同（实测把国内 `¥1=1M Credits` 套到海外 `$1≈7M Credits` 的套餐上，结果高了约 27 倍）。按 API key 签发所在的平台查文档，别用供应商主页的价格页；报数字时连换算率一起写
+- **订阅制的"每 token 价格"必须先问用户要哪种口径**：「额度消耗」用 list rate，「实际支出」用月费摊销。两者相差数量级，不声明口径的金额会被当成错账
+- **报订阅成本时必带额度占用率**（用量 Credit ÷ 月额度）：>1 就说明要么在买加油包、要么已被降级，真实月支出远高于套餐标价 —— 这常常是整个审计里最可行动的一个数
 - **别用 `pgrep -f <pattern>` 判断后台任务是否在跑** —— pattern 常同时出现在你起的
   wrapper shell 命令行里，看起来「永远在运行」。用 `process_manage poll` 或读它写的日志
 - **别用 shell 管道聚合几万行 JSON 日志** —— 会超时；用 `execute_code` 读文件算分位数

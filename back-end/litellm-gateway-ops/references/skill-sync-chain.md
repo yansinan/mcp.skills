@@ -22,7 +22,8 @@ LiteLLM 容器: /mcps/hermes-chores.mcp/skills/  → mcpChores 工具列表
 resources，但 **Hermes 客户端不消费 resources**（`tools/mcp/connection.py` 对
 `resources/list_changed` 直接 ignored），LiteLLM 侧 resources 也是新特性 → 走工具参数。
 
-mcp-server.py（2026-12-12 起）给所有带附件的技能加两个可选参数：`file` 与 `list`。
+mcp-server.py 给所有带附件的技能加三个可选参数：`file`、`list` 与 `grep`（正则搜附件内容，
+`路径:行号: 内容`，封顶 60 行 / 每行 200 字符）。
 附件 = 技能目录下除 SKILL.md 之外的**全部文件**（references/ scripts/ templates/ assets/ …）。
 
 ```bash
@@ -37,6 +38,7 @@ curl -s -X POST http://serverhome:4000/mcpChores/mcp \
 | `arguments: {}` | SKILL.md 正文（和以前一样） |
 | `arguments: {"list": true}` | 全部附件清单：相对路径 + 字节数（自动发现，无需先猜文件名） |
 | `arguments: {"file": "references/cost-tuning.md"}` | 该附件全文；只写 `cost-tuning.md` 也行（后缀唯一时自动匹配） |
+| `arguments: {"grep": "正则"}` | 在所有附件里搜行，回 `路径:行号: 内容`；非法正则回 `isError` 让模型改写法 |
 | 文件名不存在 / 含 `../` | `isError: true` + 可用清单（`is_relative_to` 拦住穿越；非文本文件只报大小） |
 
 没有任何附件的技能，`inputSchema` 保持 `{"type":"object","additionalProperties":false}`，
@@ -168,13 +170,20 @@ ssh serverhome 'cd ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp \
 
 `git merge --ff-only` **不会**把子模块工作树切回父仓库 pin 的旧 commit（那会一次性回退所有技能），技能更新仍然单独在 `skills/` 里 `git pull`。别在这层跑 `git submodule update` / `--remote`。
 
-改代码前先在本地用协议流自测，别拿线上当试验场：把 patched `mcp-server.py` 拷到 scratch，在里面 `ln -s <技能库> skills`，喂 `initialize` → `tools/list` → `tools/call` 三段 JSON-RPC，至少覆盖：正常正文、`{"list": true}` 清单、读 `scripts/` 下的文件、裸 basename、向上跳一层的越界路径（应 `isError`）、不存在的文件名（应返回可用清单）、二进制文件（应只报大小）。线上验收直接用 `scripts/mcp-skill-attachments-probe.py`（容器内执行）。
+改代码前先在本地用协议流自测，别拿线上当试验场：把 patched `mcp-server.py` 拷到 scratch，在里面 `ln -s <技能库> skills`，喂 `initialize` → `tools/list` → `tools/call` 三段 JSON-RPC，至少覆盖：正常正文、`{"list": true}` 清单、读 `scripts/` 下的文件、裸 basename、
+向上跳一层的越界路径（应 `isError`）、不存在的文件名（应返回可用清单）、二进制文件（应只报大小）、
+`{"grep": "常见词"}` 能出命中、`{"grep": "(["}` 非法正则回 `isError`。
+线上验收直接用 `scripts/mcp-skill-attachments-probe.py`（容器内执行，`MCP_SERVER` / `MCP_SKILL` / `MCP_ARGS` 可覆盖）。
 
 ## 技能放哪个分类目录
 
 按性质选分类：后端服务运维（LiteLLM / Honcho / Headroom / 花费审计）→ `back-end/`；Hermes 自身运维 → `hermes-chores/`；桌面/Wayland → `sway/`。
 
 **工具名就是目录名**（`back-end/honcho-memory-ops` → 工具 `honcho-memory-ops`），所以给技能改名等于给工具改名，所有调用方会断。搬技能只搬目录、不改名。
+
+**把本地技能搬进这个库要用 `mv`，不要 copy。** `local_share` 本身就在 `~/.hermes/skills/` 下，
+搬进去后 Hermes 仍按 `local_share/<分类>/<名>` 加载它 —— 既进 MCP，也不丢本地可用性，不需要在
+`devops/` 之类的地方留副本（留副本 = 两份定义分叉）。
 
 ## 子模块落后是常态
 
