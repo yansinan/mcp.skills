@@ -4,7 +4,7 @@ description: >-
   Diagnose and repair Hermes cron jobs: delivery targets, model drift, run
   budgets, and safe git commits. Use when a scheduled job silently fails,
   reports the wrong model, or its prompt needs auditing.
-version: 1.0.0
+version: 1.1.0
 author: hermes-agent-local
 license: MIT
 metadata:
@@ -69,9 +69,9 @@ prompt 里必须写：
 
 ## 铁律 5：cron 里提交 git 必须逐路径 add
 
-`local_share` 工作树长期有约 **103 个未暂存 ` D`**（curator 把 skill 移到 `.archive/` 的历史遗留，serverhome 的 mcpChores MCP 仍在服役）。
+`local_share` 工作树长期有约 **103 个未暂存 ` D`**（curator 把 skill 移到 `.archive/` 的历史遗留；mcpChores MCP 仍按这些 skill 名字暴露工具）。
 
-`git add -A` 会把这些删除一起提交并推上远端 → serverhome 的 MCP 工具集体消失。
+`git add -A` 会把这些删除一起提交并推上远端 → 依赖该仓库的 MCP 服务器工具集体消失。
 
 ```bash
 # 只加真实改动
@@ -81,9 +81,42 @@ git diff --cached --name-status | grep -c '^D'   # 必须为 0
 git show --name-status --format="" HEAD | grep -c '^D'   # 提交后必须为 0
 ```
 
+## 推送后自验（推送成功 ≠ 已同步）
+
+```bash
+git fetch -q origin
+git log --oneline origin/main..HEAD          # 必须为空 = 已同步
+git ls-tree -r --name-only origin/main | wc -l   # 应等于 HEAD 的文件数
+git diff --name-status <推送前SHA> origin/main | grep -c '^D'   # 必须为 0
+```
+
+## MCP 服务器用的是另一份检出（推了不等于生效）
+
+- mcpChores 的**线上实例**在 serverhome：`/home/dr/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills`，由 LiteLLM 容器以 stdio 拉起 `/mcps/hermes-chores.mcp/mcp-server.py`（config.yaml 的 `mcp_servers.mcpChores`）。`~/.hermes/skills/local_share` 与 `~/workspace/hermes-chores.mcp/skills` 都只是同一仓库的其它检出，不是线上那份。
+- 所以 `git push` 之后线上 MCP 工具**不会自动变**，要先在 serverhome 那份检出里 ff 到目标提交。
+- 推进子模块前先算区间删除：
+  ```bash
+  git diff --name-status <子模块当前SHA> <目标SHA> | grep '^D'
+  ```
+  删 reference md 无害；**删掉某个 skill 的 `SKILL.md` 会让对应 MCP 工具消失**。出现 `SKILL.md` 级删除就先停下问用户，不要顺手更新。
+- **改完无需重启 LiteLLM**：它在运行时读技能树，实测对齐后立即生效。但仍要实测工具数，不能只看 git 成功：
+  ```bash
+  curl -s -X POST "http://serverhome.tail2e6efb.ts.net/litellm/hermes/mcpChores/mcp" \
+    -H "Authorization: Bearer fuck_key" -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+  ```
+  判定：工具数应等于技能树里 `find ... -name SKILL.md -not -path '*/.archive/*' | wc -l`，1:1 才算对齐。
+
 ## 环境约束
 
 - `execute_code` 在 cron 会话可能被 `approvals.cron_mode` 拒绝 → 统一用 `terminal`
 - `git push` 在 cron 里被拦（`BLOCKED: Command writes to a remote repository`），同刻 `git ls-remote` 能成功即证非网络问题；**本地 commit 保留**，简报写明待用户推送
+- **那 103 个 ` D` 是 curator 的归档结果，不要 `git checkout` 恢复**：对应技能已在 `~/.hermes/skills/.archive/`（126 个 SKILL.md），并且在 `cb55e35` 树里被 MCP 全量提供（39 工具 = 39 SKILL.md）。恢复会同时与 `.archive` 和 MCP 双重重复。Hermes 原生只加载 13 个，其余走 MCP，这是设计而非故障
 - 日志永不写 `/tmp`（x1tablet 的 /tmp 是常年写满的 tmpfs），写 `~/.hermes/logs/` 或 scratch
-- **不要改 `hermes-agent` 等 bundled skill**：每日 03:30 的 reset 会把改动冲掉；本地知识放 `local_share/`
+- **改任何 skill 前先确认它不是 bundled**（每日 03:30 的 reset 会把改动冲掉）：
+  ```bash
+  grep -c "^<skill-name>:" ~/.hermes/skills/.bundled_manifest   # >0 = bundled，别改
+  ```
+  本地知识一律放 `local_share/`。
+- 往 `local_share/` 加 skill 要**直接写文件**：`skill_manage create` 落到 profile 的 skills 目录，不在 submodule 里。写完用 `skill_view` 看 `readiness_status: available`，再用 `hermes skills list | grep` 确认已注册。
