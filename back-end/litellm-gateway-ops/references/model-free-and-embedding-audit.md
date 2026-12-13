@@ -28,7 +28,7 @@ Honcho 固定 `EMBEDDING_VECTOR_DIMENSIONS=1024`，fallback 也必须返回 1024
 | MiniMax | 有 `embo-01`，但非 OpenAI 兼容：请求 `{"model":"embo-01","type":"db|query","texts":[...]}`，响应顶层 `vectors`；当前 key `base_resp=1008 insufficient balance` |
 | DeepSeek | `/v1/models` 无 embedding，官方文档也未提供 |
 | StepFun | `/v1/models` 无 embedding，官方文档未提供 |
-| Google | `gemini-embedding-001` 仍可用（停用日期 2028-05-14），最新 `gemini-embedding-2`；支持 128–3072 维，Honcho 的 1024 维合法；`gemini-embedding-001` 有免费层。旧 `text-embedding-004` 已于 2026-01-14 停用，`embedding-001` 已于 2025-10-30 停用。Gemini API 支持地区不含中国大陆/香港；OpenRouter 不提供 embedding。LiteLLM 凭据 `google` 存在且 provider 为 `Google_AI_Studio`，但实测 `gemini/gemini-embedding-001` 返回 402 `Your prepayment credits are depleted`，充值前不可加入 fallback |
+| Google | `gemini-embedding-001` 仍可用（停用日期 2028-05-14），最新 `gemini-embedding-2`；支持 128–3072 维，Honcho 的 1024 维合法；`gemini-embedding-001` 有免费层。旧 `text-embedding-004` 已于 2026-01-14 停用，`embedding-001` 已于 2025-10-30 停用。Gemini API 支持地区不含中国大陆/香港；OpenRouter 不提供 embedding。LiteLLM 凭据 `google` 存在且 provider 为 `Google_AI_Studio`；充值后 key 已恢复可用（`gemini-3.8-flash` 实测 200），可重新评估 Google embedding；此前的 402 `prepayment credits are depleted` 已解除。 |
 
 可用替代：`github_copilot/text-embedding-3-small` + `dimensions:1024`，实测 200、1024 维。已建 DB 组 `honcho-embed-copilot`，并把 `honcho-embed` fallback 热切为它。
 

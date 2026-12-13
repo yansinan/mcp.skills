@@ -38,6 +38,44 @@ curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:4000/fallback/cheep
 # {"model":"cheep","fallback_models":["stepfun","deepseek-v4-flash","free"],"fallback_type":"general"}
 ```
 
+## 暂停一个 provider 组（额度不足）
+
+**`POST /fallback` 不是万能热改。** 当 `router_settings.fallbacks` 已经写在 config.yaml 时，接口会返回 400：`router_settings key 'fallbacks' is set in the config file and cannot be changed here`；此时 DB 里的 fallback 副本会被忽略。必须改 config，再用一次 `get_config()`（例如 `GET /v2/model/info`）让它生效。
+
+1. 用 `POST /model/block {"model_id": "<model_info.id>"}` 屏蔽 DB deployment；验证 `/v1/models` 不再列出该组，直接请求返回 403 `Model is blocked`。
+2. 把指向该组的所有 fallback 改成下一跳（如 `deepseek-v4-flash`）。**`POST /fallback` 可能失败**：如果宿主 config.yaml 曾被替换（写文件时换了 inode），容器内会出现 `Config file not found: /app/config.yaml`，`docker cp` 也会报 `device or resource busy`。这是 stale bind mount（`/proc/self/mountinfo` 里显示 `config.yaml//deleted`），但**不用重启容器也能修**：
+
+```bash
+PID=$(docker inspect -f '{{.State.Pid}}' litellm)
+# 进入容器 mount namespace，lazy-unmount 掉已删除的 config.yaml
+sudo nsenter -t "$PID" -m -r -- /app/.venv/bin/python3 -c \
+  'import ctypes; ctypes.CDLL(None,use_errno=True).umount2(b"/app/config.yaml",2)'
+# 把宿主当前 config 写进容器；必须用 root，之后 chown 给运行用户
+docker exec -u root -i litellm sh -c 'cat > /app/config.yaml' \
+  < /home/dr/workspace/liteLLM.docker/config.yaml
+docker exec -u root litellm chown nonroot:root /app/config.yaml
+```
+
+修完后 `/v2/model/info` 会恢复 200，`get_config()` 也会顺带读到宿主 config 里新的 fallback；UI 的模型管理页不再报 `Config file not found`。`docker cp` 单独用仍会因 mount point busy 失败，必须先 umount。
+
+3. 验证运行态：`/fallback/<group>` 应返回新值；blocked 组也可能通过嵌套链落到下一跳，但不要只看旧元数据，必须用真实请求确认响应里的 `model` 是下一跳（如 `dashscope/deepseek-v4.1-flash`）。
+4. 容器内 `/app/config.yaml` 此时是普通文件，不是 bind mount；下次重启会重新挂载宿主文件。宿主 config 仍是唯一持久化来源。
+
+## 热改 fallback 后，确认容器真的读到了 config
+
+宿主 `config.yaml` 与容器 `/app/config.yaml` 可能已经分叉（stale bind mount 修复后尤其常见）：`docker cp litellm:/app/config.yaml` 读到的可能是宿主源文件，而 `docker exec litellm sha256sum /app/config.yaml` 读到的才是进程实际看的文件。两者不一致时以 `docker exec` 为准。
+
+推荐写入方式（不重启）：
+
+```bash
+docker exec -u root -i litellm sh -c 'cat > /app/config.yaml' < /home/dr/workspace/liteLLM.docker/config.yaml
+docker exec -u root litellm chown nonroot:root /app/config.yaml
+docker exec litellm sha256sum /app/config.yaml
+sha256sum /home/dr/workspace/liteLLM.docker/config.yaml
+```
+
+两个 hash 一致后，`GET /fallback/<group>` 通常 10 秒内就能读到新链；没变再等 30–45 秒，不要急着重启。
+
 ## 组改名用 `model_group_alias`，不要新建组
 
 想把一个组换个拼写（`cheep` → `cheap`）同时保持旧名可用，**不要**用 `/model/new` 建一个同 upstream 的新组 —— 那会变成**两批 deployment 被路由器负载均衡**，每次请求在两者间随机（行为不一致时表现为「时好时坏」）。也不要去动 `model_name`（那是与所有调用方、fallback 规则的契约）。

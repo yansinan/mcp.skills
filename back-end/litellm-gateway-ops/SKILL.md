@@ -29,6 +29,9 @@ metadata:
 | 要把 fallback 链分层（先跳 A、A 再跳 B）/ 把组改名但旧名继续可用 | §2 的「fallback 链与组别名」+ `references/routing-fallback-chain-and-alias.md` |
 | 要把 config.yaml 的模型全部镜像进 DB（后续热改） | §2 的「config → DB 模型镜像」+ `references/model-config-to-db-migration.md` |
 | 要清理 free 组 / 找免费模型 / 换 Honcho embedding | `references/model-free-and-embedding-audit.md` |
+| 要接入生图模型（Qwen-Image / StepFun） | `references/image-generation-provider-onboarding.md` |
+| 要按 Provider 余额/预算做路由、查 MiniMax 额度窗口 | `references/provider-quota-and-budget-routing.md` |
+| 要选 Google Gemini 模型 / 对比 Google AI 订阅与 API 价格 | `references/google-gemini-model-catalog-and-pricing.md` |
 | 要升级 LiteLLM 版本 | §3 + `references/upgrade-body.md` |
 | 问「某个槽位/服务实际用的是哪个模型」 | §4 + `references/audit-body.md` |
 | 问「谁在烧 token / 谁在花钱」，或某个服务消耗异常 | §4 的「按钱排序」+ `references/audit-body.md` 的 4b/4c |
@@ -181,6 +184,28 @@ find <new-skill-dir> -mindepth 2 \( -name README.md -o -name index.md \)
 
 **要分离就得建专用 location，而不是找设置项。** 被串到一个 key 上的服务，客户端侧没有可以改的开关 —— 改的是反代：给该服务一个专用 path（注入它自己的 key），客户端每个槽位的 base URL 指到这条 path 下。加路径分段还能白得每个槽位的**调用次数**（读 proxy access log），不需要动网关。双管齐下：专用 key 管花费隔离，路径分段管功能归属。配方与 rewrite 陷阱：`references/audit-body.md` 的 4d。
 
+**给一个服务开专用 nginx 通道的标准动作（实测 2026-12-13，DSH 例）**：复制兄弟 location（如 `/litellm/hermes/`）成 `/litellm/<svc>/`，再补同名 `location = /litellm/<svc>` 301 到带尾斜杠版本，只换注入的 key；前缀比 `/litellm/` 兜底长所以优先命中，兄弟路由零影响。打补丁用脚本：断言锚点唯一 → 带时间戳备份 → 断言目标块尚不存在（幂等）→ 写入；改完 `docker exec nginx nginx -t` 通过再 `nginx -s reload`（bind mount，无 systemctl）。验收三件：新路径 200、无 key 发一次真 chat、兄弟路径回归。
+
+**key 明文只在 `/key/generate` 那一刻返回一次，库里只有哈希，事后无法取回。** 想接管一把已存在的 key 用 `POST /key/regenerate` 换发明文——代价是调用方手上那份立即失效，所以优先用 `alias=<服务名>` 新建（`models: ["all-proxy-models"]`、不设 budget/expires），而不是接管；UI 里随手建的 key 常带 `max_budget=$1` + 24h 过期，不适合做长期通道。**明文全程不进 transcript**：远端脚本从 JSON 读出、写进配置、`shred -u` 删临时文件，只打印长度。
+
+**`/key/list` 未必列全** —— 别名空的 token 它不返回（实测返回 6 条，库里 64 条）。核对「某 key 到底建了没」直接查 `LiteLLM_VerificationToken`。
+
+**让 Hermes 自己用上网关的生图（2026-12-13 实测）**：Hermes 内置 `openai` 生图 provider 能指向任意 OpenAI 兼容端点，不必等 FAL key：
+
+```sh
+hermes config set image_gen.provider openai
+hermes config set image_gen.model image-fast                 # 自定义名会原样作为 model 发出，不带 quality
+hermes config set image_gen.openai.model image-fast
+hermes config set image_gen.openai.provider litellm           # 复用 custom_providers 同名条目的 key
+hermes config set image_gen.openai.base_url http://<host>/litellm/hermes/v1   # 必须显式带 /v1
+```
+
+坑：`image_gen.openai.provider` 复用的 `custom_providers.base_url` 通常不带 `/v1`，OpenAI SDK **不会**自动补，所以 `base_url` 要显式写到 `/v1`，否则请求打到 `/<prefix>/images/generations` 直接 404。尺寸映射固定为 square `1024x1024` / landscape `1536x1024` / portrait `1024x1536`（网关上三种实测都能过）。
+
+验收要用**新进程** `hermes chat -q "调用 image_generate 生成…"`：长驻 gateway 的工具表在会话开始时确定，改完 provider 配置旧会话里看不到新工具。**别**用 `~/.hermes/hermes-agent/venv/bin/python` 直接 import provider 做判断——那个 wrapper 会把脚本执行两遍，第二遍配置读成空，能把正常配置误报成 `auth_required`。
+
+**注入式 location 会连管理端点一起暴露。** 若被注入的 key 带 admin 权限（实测 Hermes key 能 `/key/generate`、`/key/list`、`/user/list`），那么 `location /litellm/<svc>/` 后面任何人都能无鉴权建/删 key。补完路径后必查一次：`curl -o /dev/null -w '%{http_code}' <url>/key/list`（200 = 已暴露）。要收口就在同文件加 `location ~ ^/litellm/<svc>/(key|user|team|model|config|global|cache|budget|credential)\b { return 403; }`，注意正则 location 优先于前缀 location，别把 `/v1/...` 也挡进去。
+
 **按钱排序，不按 token 排序。** token 占比和 spend 占比能差一个数量级（实测某服务占 2.7% token / 24.9% spend：小流量走贵链路，免费组吃掉了绝大部分 token）。回答「谁在烧钱」必须 `order by sum("spend") desc`，同时看**单次平均 token** —— 均值远高于同类（如 21k vs 2k）是 prompt 过大，不是调用过多。反过来，一个组 token 极高但花费近零，多半是大部分流量走了免费上游：要 `group by "model"` 拆开看可计费的那部分，否则免费负载会被误报成最大消费者。
 
 **问「某段时间是谁消费的」，按 `metadata->>'user_agent'` 归因，不要只按 key 或 model_group。** 一把网关 key 后面常同时挂着多个调用方（agent、CLI harness、探针脚本、记忆服务），key 和 model_group 都只能给出它们的合计。`LiteLLM_SpendLogs.metadata` 里的 `user_agent` 才是能点名到「谁」的那一层，同层还有 `actor_agent_id`、`requester_ip_address`、`user_api_key_alias`。周榜的第一名往往不是某个小时的第一名 —— 必须先按小时分桶再下结论，否则会把三个不同工作负载当成一个服务异常。
@@ -234,5 +259,6 @@ DB 里的 model 行是**加密的**（`LITELLM_SALT_KEY`），读 `LiteLLM_Proxy
 - **别用 `pgrep -f <pattern>` 判断后台任务是否在跑** —— pattern 常同时出现在你起的
   wrapper shell 命令行里，看起来「永远在运行」。用 `process_manage poll` 或读它写的日志
 - **别用 shell 管道聚合几万行 JSON 日志** —— 会超时；用 `execute_code` 读文件算分位数
+- **ssh 里跑 psql 别把 SQL 塞进行内引号** —— `ssh host 'psql -c "… like '\''d698%'\''"'` 里的引号和 `$$` 会被**远端** shell 先展开（`$$` 变 PID），报 `trailing junk after numeric literal at or near "1310626d698"`。SQL 一律走 stdin：`ssh host 'docker exec -i litellm_db psql -U llmproxy -d litellm -tA' <<'SQL' … SQL`；`<<'SQL'` 的引号同时挡住本地展开。查 honcho 库、查 nginx 日志同理
 
 > mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。

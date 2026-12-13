@@ -14,7 +14,50 @@ serverhome: ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills/
 LiteLLM 容器: /mcps/hermes-chores.mcp/skills/  → mcpChores 工具列表
 ```
 
-关键：`hermes-chores.mcp` 仓库里 `.gitmodules` 声明了 `path = skills` → 同一个 mcp.skills 仓库。所以 X1 的 local_share 和 serverhome 的 skills/ 是**同一个仓库的两个 clone**。
+关键：`hermes-chores.mcp` 仓库里 `.gitmodules` 声明了 `path = skills` → 同一个 mcp.skills 仓库。所以 X1 的 local_share 和 serverhome 的 skills/ 是**同一个仓库的 clone**（实际不止两份，见下）。
+
+### 三份检出，别只对齐一份
+
+同一个仓库在这套环境里有 **三个 clone**，各自独立漂移。只对齐一份，会出现「Hermes 看到的」和「MCP 提供的」不一致：
+
+| # | 路径 | 角色 | 谁在读 |
+|---|---|---|---|
+| 1 | X1 `~/.hermes/skills/local_share` | Hermes 原生技能 | Hermes 自己的 skill 加载器 |
+| 2 | X1 `~/workspace/hermes-chores.mcp/skills` | MCP 源码开发副本 | 本地调试 `mcp-server.py` |
+| 3 | serverhome `~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills` | **线上 mcpChores** | LiteLLM 容器里的 stdio 子进程 |
+
+查三份各自落后多少（`HEAD..origin/main` 都应为 0）：
+
+```bash
+for d in ~/.hermes/skills/local_share ~/workspace/hermes-chores.mcp/skills; do
+  echo "$(git -C $d rev-list --count HEAD..origin/main)\t$d"
+done
+ssh serverhome 'git -C ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills \
+  fetch -q origin && git rev-list --count HEAD..origin/main'
+```
+
+对齐一律 fast-forward，**不要** `git checkout .`、`--force`、`submodule update --remote`：
+
+```bash
+cd <那份 checkout> && git fetch origin && git merge --ff-only origin/main
+```
+
+`#2` 常常落后几十个提交（它只在要改 `mcp-server.py` 时才被碰），别被这个数字吓到；它不影响线上，#3 才是线上真相。
+
+### 「对齐到仓库状态」不等于把文件全 checkout 回来
+
+X1 的 `#1` 磁盘文件数长期远少于仓库跟踪数：curator 把技能移到 `~/.hermes/skills/.archive/`，工作树留下 ` D`，这些技能改由 MCP 提供。
+
+执行任何「对齐」前先判定偏离性质：
+
+```bash
+git status --porcelain | awk '$1=="D"{print $2}' | xargs -n1 dirname | sort -u | head
+ls -d ~/.hermes/skills/.archive/<skill-name>      # 同名目录存在 = curator 归档
+```
+
+`.archive/` 里有同名目录 → 这是**故意归档**。此时 `git checkout -- .` 会把上百个技能拉回工作树，和 `.archive` 重复、把 Hermes 的技能表撑爆。正确做法：**只对齐 commit**（`git merge --ff-only`），不动磁盘文件；要不要恢复必须问用户，不要自己决定。
+
+判据一句话：**commit 落后 = 要拉；磁盘缺文件 = 先看 `.archive`，有同名就是归档，不拉。**
 
 ## references 附件怎么读（MCP 侧）
 
@@ -103,7 +146,20 @@ ssh serverhome 'cd ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills \
 
 ### 4. 验证（不能只看文件在不在）
 
-验证要**走该 server 的原生 MCP 端点** `/{server}/mcp`，不要用 `/mcp-rest/tools/call` —— 对 stdio server 它不保证可用（可能回 `Tool config not found`）。容器内跑：
+验证要**走该 server 的原生 MCP 端点** `/{server}/mcp`，不要用 `/mcp-rest/tools/call` —— 对 stdio server 它不保证可用（可能回 `Tool config not found`）。
+
+从宿主机快速看工具数（不 exec 容器，先确认「有没有这个工具」时够用）：
+
+```bash
+curl -s -m 90 -X POST "http://serverhome.tail2e6efb.ts.net/litellm/hermes/mcpChores/mcp" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+返回可能是裸 JSON，也可能是 SSE（每行 `data:` 前缀）——两种都要兼容，正则取第一个 `{...}` 再 `json.loads`。
+
+容器内跑（最权威；也是唯一能验 references 通道的方式）：
 
 ```bash
 docker exec -i litellm python3 - <<'PY'
@@ -187,10 +243,5 @@ ssh serverhome 'cd ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp \
 
 ## 子模块落后是常态
 
-serverhome 的 skills/ 不会自动更新，只有人手动 pull。查落后多少：
-
-```bash
-ssh serverhome 'cd ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills && git fetch -q && git rev-list --count HEAD..origin/main'
-```
-
-数字 > 0 就说明 LiteLLM 看到的是旧技能。
+serverhome 的 skills/ 不会自动更新，只有人手动 pull —— 所以 LiteLLM 看到的技能可能比仓库旧很多。
+查法见上面「三份检出，别只对齐一份」。
