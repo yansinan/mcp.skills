@@ -59,11 +59,11 @@ timeout 60 '~/Scripts/sway-session --mark-idle' resume '~/Scripts/sway-session -
 # 10 分钟关内置屏 eDP-1 (用户回来自动开)
 timeout 600 '~/Scripts/sway-session --screen-off-internal' resume '~/Scripts/sway-session --screen-on-internal'
 
-# 1 小时白天 (6-22) 屏保
-timeout 3600 '~/Scripts/sway-session --screensaver-day' resume '~/Scripts/sway-session --screensaver-close'
+# 10 分钟白天 (02:30-22:00) 屏保
+timeout 600 '~/Scripts/sway-session --screensaver-day' resume '~/Scripts/sway-session --screensaver-close'
 
-# 1 小时夜晚 (22-6) s2idle (脚本内时间窗判定)
-timeout 3600 '~/Scripts/sway-session --suspend-if-night'
+# 3.5 小时夜晚 (22:00-次日 02:30) s2idle (脚本内时间窗判定)
+timeout 12600 '~/Scripts/sway-session --suspend-if-night'
 ```
 
 **关键约束**（来自 swayidle 源码 `main.c`）：

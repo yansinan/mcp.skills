@@ -12,9 +12,12 @@
 # 备份
 cp ~/.config/swayidle/config ~/.config/swayidle/config.bak
 
-# 改一条
-sed -i 's/timeout 3600 ~/Scripts\/sway-session --screensaver-day/timeout 30 ~\/\Scripts\/sway-session --screensaver-day/' ~/.config/swayidle/config
+# 改一条（实机原文是 timeout 600 + 单引号包裹；改秒数时必须保留引号）
+sed -i "s|^timeout 600 '~/Scripts/sway-session --screensaver-day'|timeout 30 '~/Scripts/sway-session --screensaver-day'|" ~/.config/swayidle/config
 ```
+
+⚠️ **必须保留单引号**：swayidle 的 `parse_command` 只取 argv[0]，去掉引号后 `--screensaver-day` 会被丢弃 → 变成跑 `sway-session` 无参 → 进 daemon 模式永不退出（见 `references/swayidle-parse-command-argv0-bug.md`）。
+⚠️ sed 里的 `/` 要转义（`s|...|...|` 竖线分隔更好），且模式串要跟实机原文完全一致（`timeout 600` + 引号），否则 sed 静默不匹配、配置纹丝不动。改完用 `grep screensaver-day ~/.config/swayidle/config` 确认真的改了。
 
 ## Step 2: 重启 swayidle
 

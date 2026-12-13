@@ -229,37 +229,39 @@ timeout 12600 '~/Scripts/sway-session --suspend-if-night'     # 3.5h 无活动 +
 
 ### 白天浏览器屏保
 
-6:00-22:00 期间 1 小时无活动 → 用 Chrome 全屏打开网页面，作为屏保。
+**已收敛到 `sway-session.py` 子命令**（本机**没有**独立的 `sway-screensaver-day.sh` / `sway-screensaver-close.sh` —— 见上文「用户偏好（必守）」：所有 idle 行为收敛到一个入口脚本）。
 
-**设计原则**：
-- 用 `--user-data-dir=/tmp/...` 隔离屏保 Chrome 实例，不影响用户已有 Chrome session
-- 用 `--new-window` 复用已有的 Chrome 进程（不是 fork 新的 Chrome 进程）
-- resume 时先 `swaymsg [title=".*pattern.*"] kill` 正则匹配杀窗口，再 pkill 兜底
-
-**打开脚本** (sway-screensaver-day.sh)：
-```sh
-#!/bin/sh
-# 仅在 6-22 白天打开屏保
-hour=$(date +%H)
-if [ "$hour" -ge 6 ] && [ "$hour" -lt 22 ]; then
-    google-chrome --new-window --start-fullscreen \
-        --user-data-dir=/tmp/sway-screensaver-data \
-        --ozone-platform-hint=auto \
-        --no-first-run --noerrdialogs \
-        --disable-pings --media-router=0 \
-        "http://home.z-core.cn:8080/screensaver.web/"
-fi
+`~/.config/swayidle/config` 实机配置：
+```
+timeout 600 '~/Scripts/sway-session --screensaver-day' resume '~/Scripts/sway-session --screensaver-close'
 ```
 
-**关闭脚本** (sway-screensaver-close.sh)：
-```sh
-#!/bin/sh
-# swaymsg 正则匹配窗口标题 (PCRE, 不是 shell glob!)
-swaymsg '[title=".*Screen Saver.*"] kill' 2>/dev/null
-sleep 0.5
-# pkill 兜底: 杀特定 user-data-dir 的 Chrome 进程
-kill $(pgrep -f "sway-screensaver-data" 2>/dev/null) 2>/dev/null
+`/home/dr/Scripts/sway-session.py` 里的两个子命令：
+```python
+def screensaver_day():
+    if _is_night():          # 22:00-次日 02:30 → 夜间跳过
+        return
+    subprocess.Popen(["google-chrome", "--new-window", "--kiosk",
+                      "http://home.z-core.cn:8080/screensaver.web/?interval=600"], ...)
+
+def screensaver_close():
+    subprocess.run(["swaymsg", '[title=".*Screen Saver.*"]', "kill"], ...)
 ```
+
+**设计原则（现行）**：
+- **不建 Chrome profile**（不加 `--user-data-dir`）—— 新 profile 会卡在 Chrome 初始化界面。屏保 Chrome 与用户 WebUI Chrome 是**同一个实例**，靠窗口标题区分，不靠 profile 隔离。
+- 用 `--kiosk`（隐含全屏）+ `--new-window` 在已有 Chrome 进程里开新窗口
+- resume 时**只**用 `swaymsg` 按标题关窗口，**绝不 pkill** —— 同实例，pkill = 杀用户整个浏览器
+
+**已废弃的旧方案**（勿照抄）：
+
+| 旧方案 | 现行方案 | 原因 |
+|--------|--------|------|
+| 独立 `sway-screensaver-day.sh` / `-close.sh` | `sway-session.py` 子命令 | 违反「单一入口脚本」约定 |
+| `--user-data-dir=/tmp/sway-screensaver-data` | (无) | 新 profile 卡初始化；x1tablet 的 /tmp 还是常年写满的 tmpfs |
+| `--new-window --start-fullscreen` | `--kiosk` | kiosk 隐含全屏，更简洁 |
+| `--disable-pings --media-router=0` / `--ozone-platform-hint=auto` / `--no-first-run --noerrdialogs` | (无) | 新版 Chrome 不识别，会报 warning |
+| pkill 兜底杀 Chrome | 仅 swaymsg 杀窗口 | 同实例，pkill = 杀用户整个浏览器 |
 
 **关键**：swaymsg criteria 的 `title=` 字段用 **PCRE 正则**（不是 glob），所以匹配任意子串必须用 `.*Screen Saver.*`。用 `*Screen Saver*`（裸星号）会报 `quantifier does not follow a repeatable item` 错误。
 
@@ -269,27 +271,26 @@ kill $(pgrep -f "sway-screensaver-data" 2>/dev/null) 2>/dev/null
 | `[title=".*Screen Saver.*"]` | ✅ 正则 — 标题包含 "Screen Saver" 就命中 |
 | `[title="*Screen Saver*"]` | ❌ 报错 — `*` 前面没有可重复元素 |
 
-### 昼夜时间窗口（22:00-06:00 触发 s2idle，06:00-22:00 触发屏保）
+### 昼夜时间窗口（22:00-次日 02:30 夜间，02:30-22:00 白天）
 
-swayidle 本身不内置时间判断。时间窗口通过脚本内的 `date +%H` 检查实现：
+swayidle 本身不内置时间判断。时间窗口在 `sway-session.py` 内用**分钟制**判定（半分边界 02:30，小时整数表达不了）：
 
-```sh
-hour=$(date +%H)
-# 白天模式 (6-22): 浏览器屏保
-if [ "$hour" -ge 6 ] && [ "$hour" -lt 22 ]; then
-    google-chrome ...
-fi
-# 夜晚模式 (22-6): s2idle
-if [ "$hour" -ge 22 ] || [ "$hour" -lt 6 ]; then
-    systemctl suspend
-fi
+```python
+NIGHT_START_MIN = 22 * 60      # 1320 = 22:00
+NIGHT_END_MIN   = 2 * 60 + 30  # 150  = 02:30
+
+def _is_night() -> bool:
+    m = time.localtime().tm_hour * 60 + time.localtime().tm_min
+    return m >= NIGHT_START_MIN or m < NIGHT_END_MIN
 ```
 
+**两个子命令各自用同一个 `_is_night()`**：`--screensaver-day` 夜间则跳过，`--suspend-if-night` 白天则跳过。
+
 **边界值**（已验证）：
-- hour=5 → `< 6` → 夜间 → s2idle
-- hour=6 → `>= 6` → 白天 → 屏保
-- hour=21 → `< 22` → 白天 → 屏保
-- hour=22 → `>= 22` → 夜间 → s2idle
+- 02:29 → `m < 150` → 夜间 → 跳过屏保 / 执行 s2idle
+- 02:30 → `m >= 150` → 白天 → 屏保 / 跳过 s2idle
+- 21:59 → `m < 1320` → 白天 → 屏保 / 跳过 s2idle
+- 22:00 → `m >= 1320` → 夜间 → 跳过屏保 / 执行 s2idle
 
 **半点边界（如 02:30）必须用分钟制**：`m = tm_hour*60 + tm_min; night = m >= 22*60 or m < 2*60+30`。小时整数比较表达不了半分界。shell 版注意 Bash 前导零按八进制解析：`date +%H` 返回 `08` 时 `$((08*60))` 报 `value too great for base`，必须 `$((10#$(date +%H)*60 + 10#$(date +%M)))`；Python `time.localtime()` 无此坑。
 
@@ -382,22 +383,25 @@ sway-session 脚本的 `exec sway-session.py`（restore + daemon 合一）不能
 - systemd 启动 `sway-session.py --daemon` 只进 daemon 循环，不做 restore
 - 如果同时保留 sway config 里的 `exec` 行 + systemd service → **两个进程重叠**
 
-**推荐处理**：
-1. sway config 保留 `exec sway-session.py`（restore + daemon — 启动时恢复布局）
-2. systemd 的 sway-session.service **暂不启用**（等脚本拆出 `--restore-only` 子命令后，二者分离）
-3. 风险：daemon 部分死后不自动重启，5 分钟布局跳过。权衡后接受
+**本机现行状态（2026-12-13 实测）**：
+- `~/.config/sway/config` 第 28 行是 `# exec /home/dr/Scripts/sway-session.py` —— **已注释掉**
+- `~/.config/systemd/user/sway-session.service` **enabled + active**，`ExecStart=/home/dr/Scripts/sway-session.py --daemon`
+- 即：**systemd 独占 daemon，sway config 不再拉起第二个进程**，避免了上面的「两个进程重叠」
+- 副作用：`--daemon` 不含 restore，所以**开机不再自动恢复布局**（`--restore` 需手动跑：`~/Scripts/sway-session --restore`）
 
-**如果脚本支持**`--restore-only`：
+⚠️ 脚本**没有** `--restore-only` 子命令（实测参数只有 `--save` / `--restore` / `--daemon` / `--mark-idle` / `--mark-active` / `--screen-off-internal` / `--screen-on-internal` / `--screensaver-day` / `--screensaver-close` / `--suspend-if-night` / `--start`）。传 `--restore-only` 会走到「未知参数」分支 `sys.exit(2)` —— **别往 sway config 里写这个 flag**。
+
+**若将来要拆**（需要先给脚本加 `--restore-only`，再改 sway config）：
 ```diff
  # ~/.config/sway/config
 -exec /home/dr/Scripts/sway-session.py
 +exec /home/dr/Scripts/sway-session.py --restore-only   # 仅恢复, 不进 daemon
 ```
-systemd service 负责 daemon。
+systemd service 负责 daemon。**前提：脚本已支持该子命令**，否则 exec 会直接退出 2。
 
-### 22:00-06:00 时间窗口触发 s2idle
+### 22:00-次日 02:30 时间窗口触发 s2idle
 
-swayidle timeout 3600 直接调 `systemctl suspend -i`（无需 sudo，user 级通过 logind/polkit 授权）→ s2idle。s2idle 期间 swayidle 被 freeze_processes 冻，唤醒后自动 unfreeze。systemd service 对 freeze/unfreeze 透明——不会视作进程死了重启。
+swayidle 的 `timeout 12600 '~/Scripts/sway-session --suspend-if-night'` 子命令在夜间窗口内调 `systemctl suspend`（无需 sudo，user 级通过 logind/polkit 授权）→ s2idle。s2idle 期间 swayidle 被 freeze_processes 冻，唤醒后自动 unfreeze。systemd service 对 freeze/unfreeze 透明——不会视作进程死了重启。
 
 ### sudo 命令的执行上下文
 

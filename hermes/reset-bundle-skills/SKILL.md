@@ -51,7 +51,10 @@ cat ~/.hermes/skills/.bundled_manifest | sed 's/:.*//'
 在 background terminal 中直接调用：
 
 ```bash
-python3 ~/.hermes/skills/local_share/hermes/reset-bundle-skills/scripts/reset_bundled_skills.py
+cd /home/dr/.hermes/hermes-agent && \
+  PYTHONPATH=/home/dr/.hermes/hermes-agent \
+  /home/dr/.hermes/hermes-agent/venv/bin/python \
+  /home/dr/.hermes/skills/local_share/hermes/reset-bundle-skills/scripts/reset_bundled_skills.py --restore
 # 或 backup 手动循环：见下
 ```
 
@@ -178,6 +181,10 @@ hermes skills reset <name> --restore --rebaseline
 | **53 条 manifest 的三路分布是稳定的，别把它当异常**（2026-12-13 实测） | 53 条里 **13 条在 repo `skills/` 树**（→ `OK`）、**21 条在 `optional-skills/`**（→ `CANONICAL`，副本与上游逐字节一致）、**19 条两边都没有**（→ `NO-SOURCE`，上游已删或 hub 装）。脚本刻意保留这 19 条的 manifest 条目作 provenance。**`NO-SOURCE` 不是失败**，只要末行 `failed=0` 就是全绿。不要为了「消灭 NO-SOURCE」去删 manifest 条目 —— 那会让副本退化成用户自建 skill |
 | **`local_share` 提交必须逐路径 `git add`**（2026-12-11 再次实测） | 工作树有 **103 个 `D`** 是 curator 把 skill 搬去 `.archive/` 留下的，不是本次改动。`git add -A` 会把 103 个删除一起提交 → serverhome 的 mcpChores MCP 工具集体消失。**正确流程**：`git add <具体路径>` 逐个加 → `git diff --cached --name-status \| grep -c "^D"` 自验 == 0 → commit。提交后仍应剩下那 103 个 `D` 未提交（这是正常的） |
 | **提交后用「文件数只增不减」证明没误删**（2026-12-13 实测） | 比 `git status` 更硬的自验：`git ls-tree -r --name-only origin/main \| wc -l` 与 `git ls-tree -r --name-only HEAD \| wc -l` 对比。2026-12-13 实测 207 → 213（+6 新文件），且 `git diff --name-status origin/main..HEAD` 只有 `A`/`M` 行、**零 `D`** —— 证明 serverhome 端 mcpChores 的 MCP 工具不会消失。单纯看「`grep -c "^D"` == 0」只看当前 commit，换个基线（origin/main）再比一次更可靠 |
+| **cron 的 `deliver` 目标必须实测能用，别照抄模板**（2026-12-13 实测） | `deliver: all` 在本机解析出**零个**目标（所有插件的 home chat_id 都为空）→ 简报从未送达，**连续 32 次投递全失败**（2026-11-12 起）。`deliver: origin` 也失败：origin 平台是 `webui`，而 `Platform('webui')` 不是合法平台（`Unknown or unregistered plugin platform: webui`）。**唯一实测可用的是 `deliver: inbox`** —— 把该次运行的文件进 Hermes Inbox，`state.db` 里该 session 带上 `cron_inbox` 标记，可读可回。**改投递目标后必须实跑一次验证** `deliveries.db` 的 `status='delivered'` |
+| **cron prompt 里的模型名会与实际运行模型脱节**（2026-12-13 实测） | prompt 写死「模型 subscripe / provider custom:headroom」，但 job 实际跑的是 `cheep`/`custom:litellm` —— `usage_audit.jsonl` 里 12-08 起就全是 `cheep`。简报照抄模板会**连续 5 天报告错误的模型名**。**正确做法**：prompt 不写死模型名，改为让 agent 从 `~/.hermes/cron/jobs.json` 读该 job 的真实 `model` 字段；查不到就写「未确认」，不许猜 |
+| **改 cron 的模型要同时改 job 的 pin 和 prompt**（2026-12-13 实测） | 两者是**独立**的：prompt 只是文字，改它不会改运行时模型。真正决定模型的是 job 的 `model`/`provider` 字段（`hermes cron edit <id> --model X --provider Y`）。改完用 `resolve_runtime_provider(requested=..., target_model=...)` 验一次 provider/base_url/model 是否如预期，别只信 `--edit` 的成功回执 |
+| **`subscripe` 与 `cheep` 是不同模型，别当别名**（2026-12-13 实测） | LiteLLM 上游实测：`subscripe` → `minimax/MiniMax-M4`，`cheep`/`cheap` → `minimax/MiniMax-M3.1-Flash`。**计费差别巨大**：SpendLogs 里 M4 累计 **850 次调用 / 90M prompt token，spend = $0**（缓存命中率高，83M 是 cached）；M3.1-Flash **9000 次 / 1.01B token，spend = $27.47**。要长文档任务（prompt 动辄 10M+ token）就别换成按量计费的别名 |
 | **旧脚本 import 已迁走的符号 → 改转发 shim，不删文件**（2026-12-13 实测） | `local_share/hermes-chores/bundle_skill_restore_all/scripts/restore_all.py` import `tools.skills_sync.reset_bundled_skill`，该符号 2026-11-27 已移到 `tools.skills_sync_bundled_ops` → 脚本**必然 ImportError、完全跑不起来**。安全红线不许删用户文件，所以正确修法是把它改成**转发 shim**（`runpy.run_path` 调 canonical 脚本 + 打 deprecation 提示 + 映射旧 flag `--check`→`--dry-run`）。**改完必须实跑验证**：`python3 restore_all.py --dry-run` 应输出 53 个 manifest 名字。**注意路径深度**：`parents[2]` 是 `hermes-chores/`、canonical 在 `parents[3]/hermes/...` —— 写完先跑一遍，别靠推理 |
 
 > `hermes skills sync` 不存在；`reset --restore` 已隐式重建 manifest。只需清变更标记时用 `hermes skills reset <name> --restore --rebaseline`。

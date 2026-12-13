@@ -23,9 +23,9 @@ timeout 60 '~/Scripts/sway-session --mark-idle' resume '~/Scripts/sway-session -
 |------|------|------|
 | mark-idle 60s 不触发, marker 不创建 | `timeout 60` 命令无引号 → `--mark-idle` 被丢弃 | 加引号 |
 | swayidle 下有永不退出的 sh+python 子进程 | 同上 → sway-session 无参数进入 daemon 循环 | 加引号 |
-| screen-off 3600s 不触发 | `timeout 3600` 命令无引号 | 加引号 |
-| suspend-if-night 3600s 不触发 | 同上 | 加引号 |
-| **screensaver 30s 正常** | 30s 行已有引号 `'...--screensaver-day'` | 不修 (已对) |
+| screen-off 600s 不触发 | `timeout 600` 命令无引号 | 加引号 |
+| suspend-if-night 12600s 不触发 | 同上 | 加引号 |
+| **screensaver 600s 正常** | 600s 行已有引号 `'...--screensaver-day'` | 不修 (已对) |
 
 ## 诊断
 

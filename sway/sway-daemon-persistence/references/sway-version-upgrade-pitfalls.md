@@ -17,7 +17,7 @@ Symptom:
 ```
 [Line 277] Failed to parse get BlockInhibited property: Invalid argument
 ```
-swayidle logs this once on startup. Idle detection then partially works (ext-idle-notify-v1 is stable) but the state machine is incomplete — only the first-firing timeout (e.g. screensaver 30s) fires; later timeouts (mark-idle 60s, screen-off 3600s) may never trigger.
+swayidle logs this once on startup. Idle detection then partially works (ext-idle-notify-v1 is stable) but the state machine is incomplete — only the first-firing timeout (e.g. screensaver 600s) fires; later timeouts (mark-idle 60s, screen-off 600s) may never trigger.
 
 **Rule:** when upgrading sway to sid via temporary `apt install -t sid sway`, always also `apt install -t sid swayidle` (or use a pinning/apt-hold setup that couples them). Don't upgrade one without the other, especially when the running sway binary is *not* being restarted in the same session.
 

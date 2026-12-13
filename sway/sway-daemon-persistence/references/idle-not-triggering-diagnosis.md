@@ -36,8 +36,8 @@ cat ~/.config/swayidle/config | grep -E "^timeout|^before-sleep|^resume"
 ```
 **每一条 `timeout` / `resume` 如果有参数，必须用单引号包裹整个命令。**
 ```
-✅ timeout 30 '~/Scripts/sway-session --screensaver-day'
-❌ timeout 30 ~/Scripts/sway-session --screensaver-day  (--screensaver-day 被忽略)
+✅ timeout 600 '~/Scripts/sway-session --screensaver-day'
+❌ timeout 600 ~/Scripts/sway-session --screensaver-day  (--screensaver-day 被忽略)
 ```
 swayidle parser **只取第一个 token**，带参命令必须封装为脚本或用引号。
 → 缺引号 → 补上，restart swayidle.service

@@ -23,7 +23,7 @@ PYTHONPATH=/home/dr/.hermes/hermes-agent \
 
 Dry-run: append `--dry-run`. Inspect drift: `hermes skills list-modified`.
 
-**唯一实现**：`scripts/reset_bundled_skills.py`（三路分发 + manifest provenance 保留）。
+**唯一实现**：`reset-bundle-skills` 技能目录下的 `reset_bundled_skills.py`（三路分发 + manifest provenance 保留）。
 本目录的 `scripts/restore_all.py` 只是**转发 shim**（旧实现 import 了已迁走的
 `reset_bundled_skill`，2026-11-27 起必然 ImportError，现已改为转发并打 deprecation 提示）。
 **不要**在这里再写第二份恢复逻辑。

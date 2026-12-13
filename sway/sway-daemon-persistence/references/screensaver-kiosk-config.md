@@ -8,8 +8,9 @@
 ## 启动命令
 
 ```bash
-# 30s idle 触发
-google-chrome --kiosk http://home.z-core.cn:8080/screensaver.web/?interval=600
+# 启动命令
+# swayidle timeout 600 触发
+google-chrome --new-window --kiosk http://home.z-core.cn:8080/screensaver.web/?interval=600
 ```
 
 **对比旧方案 (已废弃)**
@@ -59,4 +60,4 @@ hour 检查使用 `time.localtime().tm_hour` (系统本地时区),
 ## 相关
 
 - sway-session.py 的 `screensaver_day()` 和 `screensaver_close()` 函数
-- swayidle config: `timeout 30 '...sway-session --screensaver-day' resume '...sway-session --screensaver-close'`
+- swayidle config: `timeout 600 '...sway-session --screensaver-day' resume '...sway-session --screensaver-close'`
