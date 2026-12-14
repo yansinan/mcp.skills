@@ -81,6 +81,30 @@ git diff --cached --name-status | grep -c '^D'   # 必须为 0
 git show --name-status --format="" HEAD | grep -c '^D'   # 提交后必须为 0
 ```
 
+## 铁律 6：破坏性命令不写进 prompt，封进脚本
+
+`cronjob_manage` 会扫描 prompt，含 `rm -rf <path>` 这类内容会被直接拒绝：
+
+```
+Blocked: prompt matches threat pattern 'destructive_root_rm'.
+```
+
+**不要**为了过闸而改措辞（`rm -r -f`、`find -delete`、拼变量绕过）——那是把安全闸当障碍。正确做法是把「核对 + 判定 + 执行」整体封进脚本，prompt 只负责调用和汇报：
+
+```bash
+bash ~/Scripts/<task>-cleanup.sh            # 全部检查通过才动手删
+bash ~/Scripts/<task>-cleanup.sh --dry-run  # 只核对，不删
+```
+
+这个结构本身就是该默认的写法，额外好处：
+
+- 判定标准固定，不随当天 agent 的判断漂移；删除动作被检查门控，人可审
+- 脚本每项输出 `CHECK <name> PASS/FAIL <detail>`，末行 `SUMMARY action=cleaned|keep ...`，cron 只把这行译成结论 + 表格
+- 建 job 前先跑一遍 `--dry-run`，把真实输出贴给用户看，再挂定时
+- prompt 泄了/被改也只是跑错脚本，不会直接执行删除
+
+prompt 里只写：目标、要跑的脚本、汇报格式（先结论后逐项表）、以及一句「不要自己另写检查逻辑」。
+
 ## 推送后自验（推送成功 ≠ 已同步）
 
 ```bash
