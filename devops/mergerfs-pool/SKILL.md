@@ -1,7 +1,7 @@
 ---
 name: mergerfs-pool
 description: "Build, persist, and NFS-export a mergerfs disk pool."
-version: 1.0.0
+version: 1.2.0
 author: hermes-x1tablet
 license: MIT
 tags: [mergerfs, storage-pool, jbod, nfs, ext4, snapraid]
@@ -23,7 +23,10 @@ Device-level steps below are privileged operations performed as root on the pool
 - Changing where new files land — fill the small disk first, spread evenly, keep a directory on one disk.
 - Adding or removing a branch, or replacing a failed disk.
 - Exporting a pool over NFS (or planning Samba on top of it).
+- Mounting that export on a workstation, or a client that reports `Stale file handle` / a `d?????????` mountpoint.
+- **Ingesting an existing dataset into the pool** — tens of GB and tens of thousands of files coming from a client's USB disk over NFS: planning numbers, a resumable loop, verification before the source is deleted. See `references/bulk-ingest-over-nfs.md`.
 - Planning SnapRAID alongside mergerfs — the parity/data filesystem constraints apply before anything is formatted.
+- A branch vanished from the bus, the pool went read-only, or every process touching it is stuck in `D` — triage the USB bridge before touching the filesystems. See `references/usb-bridge-wedge-recovery.md`.
 
 ## Always-on rules
 
@@ -34,6 +37,9 @@ Device-level steps below are privileged operations performed as root on the pool
 5. **Prove the mount happened before writing a single byte.** A mergerfs mount that fails leaves the mountpoint as an ordinary directory on the parent filesystem, and the next write quietly fills the root disk. Gate every write on `mountpoint -q` or on `/proc/mounts`.
 6. **After any remount, confirm exactly one mergerfs layer.** `grep -c ' <mountpoint> ' /proc/mounts` must print 1. A second `mount -a` stacks a new FUSE layer on a mount that never released, and everything after that is measured against the wrong filesystem.
 7. **Measure mergerfs' own overhead before tuning mergerfs.** Compare raw-branch throughput against through-pool throughput at the same file size. If the gap is ~10–13% (typical), no mergerfs option will move the needle — the limit is the USB link, the NIC, or the CPU, and the honest answer is a hardware recommendation.
+8. **Damaged filesystems are read-only until the user approves any write.** Triage first with the read-only tools — `e2fsck` in no-write mode, a `ro,noload` mount, `tune2fs -l`, `blkid`. Any operation that repairs metadata in place, creates a filesystem or rewrites the partition table is a write: propose it as an option list with time and risk, then run only after the user picks one. State plainly when the ingest source is still intact and mounted read-only — that is what makes a repair-vs-rebuild choice safe to offer at all.
+9. **Release the client mount before the export host is powered off, in that order.** `umount` on the client, then `systemctl stop` its `…automount` unit, and only then `poweroff` the server. A client still mounted when the server vanishes goes `stale`: anything touching the path lands in `D`, `kill -9` does not clear it, and only the server coming back or a client reboot recovers it. Stopping the automount is the half everyone forgets — without it the next access tries to remount the dead server.
+10. **An export client must address the server by an address that cannot change.** A DHCP-assigned IP works until the lease or the reboot, then every mount on the client fails while both ends look healthy. Pin it (static lease on the host, reservation on the router) and put that same address in the client's fstab — verify with `ip route get <client-ip>` that the reply source is the interface you expect when the host is dual-homed.
 
 ## Procedure
 
@@ -54,8 +60,8 @@ Verify by writing, remounting, and re-reading, not by `df` alone: digest a ~1 Gi
 ### 2. Mount the branches by label
 
 ```fstab
-LABEL=POOL80G   /mnt/pool80g   ext4   defaults,noatime,nofail,x-systemd.device-timeout=10   0 2
-LABEL=POOL160G  /mnt/pool160g  ext4   defaults,noatime,nofail,x-systemd.device-timeout=10   0 2
+LABEL=POOL80G   /mnt/pool80g   ext4   defaults,noatime,nofail,x-systemd.device-timeout=90   0 2
+LABEL=POOL160G  /mnt/pool160g  ext4   defaults,noatime,nofail,x-systemd.device-timeout=90   0 2
 ```
 
 `nofail` keeps the host bootable with a disk unplugged; `noatime` removes a write per read on a pool several clients will read.
@@ -142,9 +148,35 @@ echo $?   # 0 = every file matched
 
 `local:` is treated as a remote name and fails with `didn't find section in config file ("local")`; a bare path is the local backend. And read `$?` from `rclone` itself, not from a pipeline that ends in `tail`.
 
+### 8. Mount the export on a client — automount, never a boot-time mount
+
+On an interactive workstation the export is not a disk; it is a disk that can vanish while the user is working. Mount it so that a missing server is an error, not a freeze:
+
+```fstab
+server:/export  /mnt/pool  nfs4  soft,timeo=100,retrans=2,vers=4.2,_netdev,nofail,x-systemd.automount,x-systemd.idle-timeout=600,x-systemd.mount-timeout=30  0 0
+```
+
+| Option | Why it is there |
+|---|---|
+| `soft,timeo=100,retrans=2` | `hard` is the default and retries forever, so a pool host that goes away freezes every process touching the mount instead of returning an error. Failing after ~20 s is long enough for a slow LAN and short enough not to wedge the desktop. |
+| `x-systemd.automount` | Nothing mounts until something touches the path, so boot never waits on the server — and when the server is down the access *errors* instead of leaving an empty mountpoint that mergerfs/rsync would happily write into. |
+| `x-systemd.idle-timeout=600` | Releases the mount after 10 minutes idle, so the next access re-mounts from scratch. **This is what self-heals `Stale file handle` after the server reboots or its export is rebuilt:** the client no longer holds a file handle across the server's lifetime. |
+| `_netdev`, `nofail` | Ordering after the network, and a missing server does not block boot. |
+
+**Verify the automount without rebooting.** A reboot is not needed to prove the unit works:
+
+1. `systemctl daemon-reload`, then `systemctl list-unit-files 'mnt-*'` — the `…automount` and `…mount` units must now exist.
+2. Unmount any hand-made mount on that path (see the busy-mount pitfall) and `systemctl start` the automount unit.
+3. Before touching the path, `systemctl show <unit> -p SubState` reads `waiting` and `mount | grep <mountpoint>` shows only the `autofs` placeholder. That is the correct pre-access state — do not "fix" it.
+4. `ls <mountpoint>` then triggers the real mount. Re-check `mount`, `df`, and a write/read round trip.
+
+Unit names escape `-` as `\x2d`: `/mnt/pool-test` becomes `mnt-pool\x2dtest.automount`. Quote it in the shell.
+
+**Renaming the mountpoint later.** Just editing fstab is not enough — the old generated unit is still loaded and keeps the old path alive. In order: edit fstab, `systemctl stop` the old `…automount` unit, `umount -l` whatever sits on the old path, `mkdir` the new path, `systemctl daemon-reload` (systemd regenerates the units from fstab and warns the old unit file changed on disk — that warning is expected), `systemctl start` the new escaped unit, `ls` the new path to trigger it, then `rmdir` the old directory. Removing the stale empty directory matters: it is an ordinary directory on the parent filesystem, so anything that later writes to the old path fills the root disk.
+
 ## Pitfalls
 
-- **Moving the exported path leaves live clients with `Stale file handle`.** Rewriting `/etc/exports` from an old path to the pool's real path does not migrate anyone: a client still mounted on `server:/oldpath` holds a file handle NFSv4 can no longer resolve, `ls` fails with `Stale file handle`, and `ls -la` of the parent shows that mountpoint as `d????????? ? ? ?` while `mount` still reports healthy options. The fix is client-side — `umount -l` the stale mount, then remount from the path the server exports now. Before changing an export path, find which hosts are still mounted on the old one, and treat an export path as a permanent identifier once a client has it in fstab.
+- **Moving the exported path leaves live clients with `Stale file handle`.** Rewriting `/etc/exports` from an old path to the pool's real path does not migrate anyone: a client still mounted on `server:/oldpath` holds a file handle NFSv4 can no longer resolve, `ls` fails with `Stale file handle`, and `ls -la` of the parent shows that mountpoint as `d????????? ? ? ?` while `mount` still reports healthy options. The fix is client-side — `umount -l` the stale mount, then remount from the path the server exports now. Before changing an export path, find which hosts are still mounted on the old one, and treat an export path as a permanent identifier once a client has it in fstab. A client mounted with `x-systemd.automount,x-systemd.idle-timeout=` never holds a handle across the server's lifetime, so it avoids the permanent version of this — see step 8.
 - **`nofail` + a short `x-systemd.device-timeout` = a pool that never mounts and writes into the root filesystem.** The reboot test is the only way to catch it; `mount -a` by hand always succeeds because the disks are already up by then. 90s covers a slow USB bridge.
 - **A failed mergerfs mount silently writes to the root filesystem.** When `mergerfs` exits non-zero (bad option, missing branch) the mountpoint stays an ordinary directory on the parent fs, so the next write reports a plausible-looking MB/s that is actually the boot disk. Any throughput number taken without confirming `mountpoint -q` is invalid — say so and re-measure rather than reporting it.
 - **`fsname` is resolved against the current working directory.** `fsname=pool` set while the shell sits in a home directory makes `mount` display `/<home>/pool`, colliding with any real path of that name and confusing later diagnosis. `cd /` before mounting; `/proc/mounts` is the authoritative view.
@@ -156,9 +188,17 @@ echo $?   # 0 = every file matched
 - **`cache.files` should stay `off` on a low-RAM host.** Page caching through FUSE doubles the RAM held for the same data and upstream documents it as on average *slower*; on Linux ≥ 6.6 mmap still works without it. A pool host with ~400 MB RAM has no room for the alternative.
 - **A directory created server-side can read as missing on the NFS client for a second.** The kernel caches the parent listing including negative entries, so `ls` and even a file creation right after a server-side directory creation can fail `No such file or directory` while the very next operation succeeds. Retry, or address the file directly — do not conclude the share is broken or re-create the directory.
 - **A localhost self-test of an export fails by design when exports are subnet-scoped.** Mounting `127.0.0.1:/mnt/pool` returns `access denied by server` because loopback is not in the subnet list; test through the host's own LAN address instead. That is the exports file working, not a misconfiguration.
+- **`umount` reports `device is busy` because a shell is parked inside the mountpoint.** On a workstation the holder is usually the user's own terminal, not a service: `fuser -vm <mountpoint>` and a sweep of `/proc/*/cwd` name it. Never kill that shell — `umount -l` detaches the mount from the namespace and leaves the session intact; tell the user to `cd` out and back in so the automount re-arms.
 - **`find` over a USB-bridged multi-disk reader times out.** Walking a few GB of small files through one shared 480 Mb/s bridge can exceed a 5-minute command budget. Survey with targeted `ls -A <dir>` on the directories that matter and reserve full `find`/`du` sweeps for when the user explicitly wants counts.
+- **A wedged USB bridge looks like several unrelated failures at once.** One `reset high-speed USB device` loop produces `emergency_ro` remounts, `lost async page write` entries, `ext4_read_inode_bitmap` errors, permanently stuck `usb-storage` + `jbd2/sdX1-8` threads, and hung `tune2fs`/`umount`. Do not "fix" each symptom — one bridge caused all of them. Diagnose before mutating: `dmesg | grep -E 'reset high-speed|I/O error'`, then `ps -eo pid,stat,comm | awk '$2 ~ /D/'`.
+- **`lsblk -o … | grep '^sd'` hides every partition.** Child rows carry tree glyphs (`└─sda1`), so the filter keeps only whole-disk lines and a healthy set reads as "no partitions found" — enough to chase a phantom enumeration failure for minutes. For machine checks use `lsblk -rno NAME,SIZE,FSTYPE,LABEL` or `/proc/partitions`: partitions show there even while `blkid` still cannot name the filesystem.
+- **A client-side NFS mount that vanishes mid-copy writes into the local root filesystem.** After a server reboot or an automount idle-timeout race, the path degrades to an ordinary directory and `rsync` keeps writing "successfully" onto the system disk. The proof is `df -h <mountpoint>` naming the parent device (e.g. the LVM root) instead of the export; confirm with `findmnt -T <path> -o SOURCE,FSTYPE`. Stop, remove what landed locally so a later run cannot resume into it, remount, restart — `--partial-dir` restores the rest.
+- **`du -sb` over a mounted export is not a progress meter.** Across ~70k files one `du -sb` can exceed a five-minute budget, and inside `$(...)` its failure is silent — an empty string that reporters print as `0 bytes`. `bytes=0` next to a non-zero `files=` means the stat failed, never "nothing copied". Use `df -B1 --output=used` deltas plus a sampler appending `bytes= files=` every 10 minutes, and derive ETA from consecutive samples rather than a one-off `dd`.
+- **Order a "no errors" claim by kernel uptime, not by `grep -c`.** `dmesg` is a ring buffer that still holds failures from disks that were pulled hours earlier; a bare `grep -c 'I/O error'` reported 3 hits that had nothing to do with the running job. Only count entries whose `[seconds]` exceed `uptime_now − (now − job_start)`; otherwise the report is either a false alarm or, worse, a stale-data clean bill of health.
+- **`pkill -f '<pattern>'` matches the shell that issues it.** The wrapper's own command line contains the pattern, so `pkill -f 'rsync -a'` kills its own caller (observed: exit -15 with no output at all). Use a bracket class — `pkill -f '[r]sync -a'` — or kill by the PIDs `pgrep` returned.
+- **A long copy launched straight from a freshly written script exits 126.** Scripts created by write tools land at mode 644, so `./copy-loop.sh` fails `Permission denied` and reads as "the process was killed on start". Launch with `bash <script>` (or `chmod +x` first). The harness also refuses `nohup`/`setsid` wrappers — use its tracked background runner with persist-on-release so the job outlives the session.
 
-### 8. Pooling a remote branch (NFS) alongside local disks
+## Pooling a remote branch (NFS) alongside local disks
 
 mergerfs will accept an NFS mount as a branch, and measured overhead is negligible (20 MiB write: 2.2 MB/s direct NFS vs 2.5 MB/s through mergerfs). That is the only good news. Before agreeing to it on someone's primary workstation, run these checks:
 
@@ -169,9 +209,27 @@ mergerfs will accept an NFS mount as a branch, and measured overhead is negligib
 
 Given the above, the honest recommendation for a workstation is usually not to merge: keep the network share at its own mountpoint and either sync on a schedule or move the disks into the workstation where a local branch can run at full speed.
 
-## Support files
+## USB bridge health and disk spindown
 
-- `references/policies-and-options.md` — every merge policy and mount option with its default, the "which one to choose" decision table, and the measured placement behaviour of `epmfs` vs `lfs` vs `eplfs` on a mixed-size pool.
+A pool on USB-attached disks fails at the bridge far more often than at the filesystem. Two facts to establish before blaming a disk:
+
+1. **Drives park themselves with no host configuration at all.** An empty `/etc/hdparm.conf`, no systemd unit, `power/control=on` on the storage device, and `hdparm -B` reading `off` do **not** mean the platters keep turning. Spinning disks carry their own idle timer in firmware. Read the actual state with `hdparm -C`; on this host two of three branches sat in `standby` while every piece of host config said "no power management".
+2. **Never wake a parked disk by reading its raw block device while the filesystem is mounted read-write.** On a marginal bridge the spin-up transition is exactly what wedges the shared USB stack. If you must prove the disk wakes, read a file through the mounted filesystem — or accept the uncertainty. A raw `dd if=/dev/sdX` probe is not worth the outage.
+
+When the bridge does wedge, the symptoms are unmistakable and the instinctive fixes all make it worse — the full triage and recovery sequence is in `references/usb-bridge-wedge-recovery.md`. The one-line version: **physical power cycle, 20 seconds, nothing else.**
+
+**Check for a distro udev helper hanging before you blame the disk.** Debian's `/lib/udev/rules.d/85-hdparm.rules` runs `hdparm -B254 /dev/sdX` on every block-device `add`, and on a disk that is not answering that call sits in `D` forever — the udev worker blocks, `blkid` can no longer read any label, so the branches appear as bare devices and the pool never mounts. Masking `hdparm.service` does nothing (Debian has no such unit); override the rule with a comment-only `/etc/udev/rules.d/85-hdparm.rules` and reload the rules. Mechanism and verification: `references/usb-bridge-wedge-recovery.md`.
+
+**Verify which USB driver is actually loaded before trusting `config.txt`.** On a Pi Zero the two host-mode switches conflict: `otg_mode=1` forces the legacy `dwc_otg` driver and silently overrides `dtoverlay=dwc2,dr_mode=host`, so the modern `dwc2` never loads. Check `ls /sys/module/ | grep dwc` and the driver named in the kernel's reset messages (`using dwc_otg` vs `using dwc2`) rather than reading the config file. `dwc_otg` is the one that locks up under storage load.
+
 ## Free CPU before buying hardware
 
 On a single-core pool host, look for an audio/desktop stack left over from the machine's previous life. On a Pi Zero W converted from AirPlay receiver, `pipewire` + `pipewire-pulse` ran as **user** units under `dr` and burned ~19% of the only core; disabling `shairport-sync` alone changed nothing because it is a separate stack. Disabling both raised CPU idle 60.9% → 91.0% and moved throughput +14% write / +11% read — no purchase required. Check with `systemctl --user is-enabled pipewire` as the owning user, and `mask` the units (not just `disable`) when the distro ships them enabled in **global** scope, which `disable` in user scope does not override.
+
+## Support files
+
+- `references/usb-bridge-wedge-recovery.md` — signature of a wedged USB storage bridge, the fixes that make it worse, the physical power-cycle recovery, and the post-recovery `fsck` order.
+- `references/policies-and-options.md` — every merge policy and mount option with its default, the "which one to choose" decision table, and the measured placement behaviour of `epmfs` vs `lfs` vs `eplfs` on a mixed-size pool.
+- `references/bulk-ingest-over-nfs.md` — moving an existing dataset into the pool over NFS: sizing, honest rate measurement, physical-move-vs-network decision, the resumable loop, and verification before deleting the source.
+- `templates/resumable-copy-loop.sh` — the loop to copy and adapt: retry budget, `--partial-dir`, fstype gate, progress sampler, and the log markers a status script parses.
+- `references/bulk-move-verification.md` — proving a finished bulk move actually landed: the three verification layers, channel throughput measured wireless vs wired vs Tailscale, client-mount addressing, shutdown ordering, and the `ssh -n` vs heredoc trap.

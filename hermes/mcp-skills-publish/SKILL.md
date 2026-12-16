@@ -1,11 +1,13 @@
 ---
 name: mcp-skills-publish
-description: Use when publishing a skill to serverhome's MCP. One scripted command.
+description: Use when publishing a skill to any of serverhome's MCPs.
 ---
 
 # 发布技能到 serverhome 的 MCP
 
-技能要在 serverhome 的 `mcpChores` MCP 里可用，必须走完这条链：
+serverhome 上跑着多个 MCP（`mcpChores` / `mcpSway` / `mcpCode` / `deepseek-search` / `minimax-search`），**每个都有自己的仓库和服务端目录**。先确定技能属于哪个 MCP（见下节「技能住在哪个 MCP」），再走对应的链。走错了表现是「改完、推送成功、MCP 返回的还是旧内容」。
+
+`mcpChores` 这条链：
 
 ```
 ~/.hermes/skills/<分类>/<name>/         工作副本（Hermes 本地加载）
@@ -22,7 +24,7 @@ LiteLLM → mcpChores MCP → 每次 tools/list 重新扫描目录，无需重�
 ## 用法
 
 ```bash
-S=~/.hermes/skills/local_share/hermes/mcp-skills-publish/scripts/publish.sh
+S=~/Scripts/mcp-skills-publish     # 指向技能内 scripts/publish.sh 的软链
 
 $S --check                      # 只校验，不改任何东西
 $S --list                       # 列出仓库已登记技能
@@ -31,6 +33,7 @@ $S hermes/new-skill other/skill # 发布多个
 ```
 
 - 参数是**相对 `~/.hermes/skills` 或仓库根的路径**。
+- **不要手敲 git 序列。** 这套流程存在的唯一理由就是「每次都重新摸索太费 token」——需要新行为时改 `scripts/publish.sh`，不要在会话里临时拼 `git add/commit/push` + ssh pull。脚本改动本身就是一次正常发布。（这条针对 `mcpChores`，它有脚本；其它 MCP 没有脚本，按下节的显式命令走。）
 - 技能若还在仓库外（如 `devops/xxx`），脚本会先 `mv` 进仓库再提交。
 - 提交信息可用 `SKILLS_COMMIT_MSG` 覆盖，默认 `chore(skills): publish <paths>`。
 
@@ -43,7 +46,66 @@ $S hermes/new-skill other/skill # 发布多个
 | 校验远端 `git status` 干净 | 有未提交变更说明上次 pull 不完整 |
 | `--check` 比对两侧 commit hash | 一眼看出是否同步 |
 
-## 三条必须记住的坑
+**`--check` 输出里「本地工作树技能数 < HEAD 登记数」是正常状态，不是故障。** 本机 curator 把技能移进 `.archive/`，本地看到 14/40 这类数字属预期；判据是「暂存区删除数 == 0」和「未提交条目」中是否有意外变更。远端的判据才是「工作树 == HEAD」，脚本自动查。不要为了让本地数字相等而 `git checkout` 恢复文件，那会把归档技能重新灌回工作树。
+
+## 技能住在哪个 MCP —— 先定位再发布
+
+`skill_manage` 只能改**当前 profile** 里的技能。MCP 提供的技能（`skills_list` 里叫 `mcp<Server>_<name>`，`skill_view` 返回的 `path` 指向 `~/workspace/<repo>/skills/...`）不在 profile 里，`skill_manage` 会拒：`Skill '<name>' not found in active profile 'default'`。**被拒 ≠ 不能改**——直接改它的检出文件，然后走对应的发布链。
+
+三步定位，别猜：
+
+```bash
+# 1 本地检出在哪、属于哪个仓库
+find ~/workspace -maxdepth 4 -type d -name "<skill>"
+git -C <检出目录> remote -v                     # 得到 github 仓库地址与分支
+
+# 2 serverhome 上服务端读哪个目录
+ssh dr@100.66.66.203 'ls -d ~/workspace/liteLLM.docker/mcps/*/'
+ssh dr@100.66.66.203 'grep -A6 "<mcp名>:" ~/workspace/liteLLM.docker/config.yaml'
+#    args 形如 [/mcps/<mcp名>/<server>.py]  =>  宿主目录 ~/workspace/liteLLM.docker/mcps/<mcp名>/
+#    docker-compose 的 ./mcps:/mcps 把它映射成容器里的 /mcps
+
+# 3 那个目录是不是 git 检出（决定怎么同步）
+ssh dr@100.66.66.203 'cd ~/workspace/liteLLM.docker/mcps/<mcp名> && git remote -v && git log --oneline -1'
+```
+
+已知的两类链：
+
+| MCP | 本地检出 | 仓库 | 服务端目录 |
+|---|---|---|---|
+| `mcpChores` | `~/.hermes/skills/local_share` | `yansinan/mcp.skills.git` | `mcps/hermes-chores.mcp/skills` |
+| `mcpSway` / `mcpCode` 等 | `~/workspace/<mcp名>` | `yansinan/<mcp名>.git` | `mcps/<mcp名>/skills` |
+
+`mcpChores` 走 `scripts/publish.sh`；第二类是**普通 git 检出**（常常还是 liteLLM.docker 的 submodule），同步就是推送 + 服务端 pull：
+
+```bash
+git add <只点名的路径>                    # 禁 -A
+git commit -m "..."
+git push origin master
+
+ssh dr@100.66.66.203 'cd ~/workspace/liteLLM.docker/mcps/<mcp名> && \
+  git fetch origin --quiet && \
+  { [ "$(git rev-parse --abbrev-ref HEAD)" = HEAD ] && git checkout master --quiet || true; } && \
+  git pull --ff-only origin master'
+```
+
+submodule 的 HEAD 常是 detached，`git pull` 会直接失败——先判 `--abbrev-ref HEAD` 返回 `HEAD` 再切分支。
+
+**验证线上，不要验证磁盘。** 服务端读的是它自己那份 checkout：
+
+```
+tool_call <mcp>_<skill>        # 看返回内容里有没有你新写的那句
+```
+
+**要不要重启服务，用代码判断不要猜：**
+
+```bash
+grep -nE "def load_entries|lru_cache|rglob|glob" ~/workspace/liteLLM.docker/mcps/<mcp名>/<server>.py
+```
+
+`rglob` / `load_entries` 出现在请求处理路径里 ⇒ 每次重扫、不缓存、**pull 完即生效**。重启 LiteLLM 是全机群动作（影响所有模型路由），没有缓存证据不要做。
+
+## 必须记住的坑
 
 **1. 永远不要 `git add -A`。**
 x1tablet 的工作树里，curator 会把技能移进 `.archive/`，于是工作树比 HEAD 少几十个文件（实测：工作树 14 个 / HEAD 40 个 / 110 个未提交变更其中 107 个是 `D`）。`add -A` 会把这一百多个删除一起提交，推上去之后 **serverhome 的 MCP 工具成片消失**。脚本只按路径 `add -- <paths>`，并在提交前检查暂存区。
@@ -61,9 +123,15 @@ ssh dr@100.66.66.203 'cd /home/dr/workspace/liteLLM.docker/mcps/hermes-chores.mc
   print(len(m.load_entries(m.CONTENT_DIR)))"'
 ```
 
+**4. 一次 push 会顺带送出早前会话遗留的未推送提交。**
+脚本只 add 你点名的路径，但 `git push` 推的是整条分支。本机一旦积压了未推送的提交，这次「发布一个技能」就会把它们一起送上远端——表现是远端 pull 出来的 diff 比预期大得多，而 `--check` 的 hash 比对完全正常。push 前先看 `git log --oneline origin/main..HEAD` 确认范围，并在回报里说明实际发布了几个提交；否则用户会以为只有自己点的那一个。
+
+**5. 改了本地检出，线上可能一点没变。**
+同一个技能常在两处有副本：profile 里的工作副本、以及某个 MCP 仓库里的检出；此外服务端还有第三份自己的 checkout。本地字节数变大、`git status` 干净、push 成功——都不代表 MCP 返回的是新版本。唯一判据是调用那个技能工具看返回内容。相应地，**也不要因为「MCP 大概缓存了」就去重启 LiteLLM**：先 grep 服务端有没有缓存（上节），没有缓存证据的重启是全机群的无效动作。
+
 ## 相关文件
 
 - `scripts/publish.sh` —— 本技能的执行体，5.5 KB bash，无外部依赖
 - serverhome 侧配置：`~/workspace/liteLLM.docker/config.yaml` 的 `mcpChores` 段
-  （`transport: stdio`，`args: [/mcps/hermes-chores.mcp/mcp-server.py]`）
+  （`transport: stdio`，`args: [/mcps/hermes-chores.mcp/mcp-server.py]`）；其它 MCP（`mcpSway` / `mcpCode` / `deepseek-search` / `minimax-search`）在同一文件里各有段落，`args` 直接给出容器内路径
 - compose 挂载：`~/workspace/liteLLM.docker/docker-compose.yml` 的 `./mcps:/mcps`

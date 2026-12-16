@@ -93,6 +93,8 @@ Embedding：`gemini/gemini-embedding-2`。
 | `Gemini Fast` | `gemini/gemini-4-hydrogen` | 快速日常 |
 | `Gemini Image` | `gemini/gemini-nano-banana-3` | 最新生图 |
 | `honcho-embed-google` | `gemini/gemini-embedding-2` + `dimensions: 1024` | Honcho embedding fallback |
+| `Gemini` fallback | `qwen-deepseek-pro` | Qwen Token Plan 的 DeepSeek V4 Pro |
+| `Gemini Fast` fallback | `qwen-deepseek-flash` | Qwen Token Plan 的 DeepSeek V4.1 Flash |
 
 ### 必须注意的两个坑
 
@@ -147,5 +149,6 @@ HTTP 200 且返回 `usageMetadata` 才说明 key/计费可用；`maxOutputTokens
 - 用 `/model/info` 当“Google 可用模型清单”——它只列已配置组；上游清单必须 `models.list`。
 - 用 masked credential 直连 Google——401；要在容器内解密。
 - 把 Google AI Pro/Ultra 当成 API 配额——不行，API 仍按量计费。
-- 把 Nano Banana 当 OpenAI 生图端点——它是 `generateContent` 多模态输出，先验证 adapter。
+- **LiteLLM 1.112.1 可以直接用 `/v1/images/generations` 调 Google 图像模型**，adapter 内部会转成 `generateContent`；不要以为必须绕过 LiteLLM 自己拼 Google 原生请求。
+- **Google prepay 余额耗尽会返回 402 `RESOURCE_EXHAUSTED` / `Your prepayment credits are depleted`。** 这不是路由配置错误；给 `Gemini` / `Gemini Fast` 配好专用 fallback，并看 `LiteLLM_SpendLogs.model_group` 确认实际落到 fallback。主模型行可能出现 `completion_tokens=0`，别把它当成模型正常回答。
 - 忽略 preview/地区限制——`models.list` 里有不等于当前项目/地区一定能调；逐个 probe。

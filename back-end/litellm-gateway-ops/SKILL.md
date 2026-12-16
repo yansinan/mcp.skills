@@ -25,7 +25,7 @@ metadata:
 | MCP 注册成功但工具列表为空 / 工具调不通 | §1 的三条致命坑 |
 | 要把技能加进 / 搬进 mcpChores（含 references 怎么读） | §1 的「技能库」段 + `references/skill-sync-chain.md` |
 | 模型直连正常、走网关就坏（图片丢失、参数被丢、空流） | §2 + `references/routing-body.md` |
-| 要换模型版本 / 改 fallback / 换调用方配置 | §2 的「改哪个层」表 |
+| 要换模型版本 / 改 fallback / 换调用方配置 | §2 的「改哪个层」表 + `references/routing-model-group-version-bump.md` |
 | 要把 fallback 链分层（先跳 A、A 再跳 B）/ 把组改名但旧名继续可用 | §2 的「fallback 链与组别名」+ `references/routing-fallback-chain-and-alias.md` |
 | 要把 config.yaml 的模型全部镜像进 DB（后续热改） | §2 的「config → DB 模型镜像」+ `references/model-config-to-db-migration.md` |
 | 要清理 free 组 / 找免费模型 / 换 Honcho embedding | `references/model-free-and-embedding-audit.md` |
@@ -126,12 +126,12 @@ find <new-skill-dir> -mindepth 2 \( -name README.md -o -name index.md \)
 
 | 层 | 位置 | 改法 |
 |---|---|---|
-| 模型背后的上游（版本 bump） | config.yaml 的 `model:` 行 | 改一行，`model_name` 不动 |
+| 模型背后的上游（版本 bump） | DB 组用 `/model/update`；config 组改 config.yaml 的 `model:` 行 | 改 upstream，`model_name` 不动 |
 | 调用方的路由 | 调用方自己的 config | 改完必须真发一次请求验证 |
 | fallback 链 | **config.yaml 拥有这个键**，DB 里的副本无效 | 改 config |
-| DB 拥有的组 | `/model/new` + `/model/delete` | **永远不要用 `/model/update`** |
+| DB 拥有的组（`model_info.id` 是 UUID） | `/model/new` / `/model/update` / `/model/delete` | 优先 `/model/update` 原地改；只有要移除才 delete |
 
-`/model/update` 对 config 来源的模型会**删掉组并让调用方瘫痪**（`400 Can't edit model...`，此时 deployment 已从 registry 消失）。
+`/model/update` 对 **config 来源**的模型（`model_info.id` 是 64-hex）会**删掉组并让调用方瘫痪**（`400 Can't edit model...`）。DB 拥有的组（UUID）用 `/model/update` 是正常路径；发送合并后的 `litellm_params`，`model_info` 只传 `{id, mode}` 等要改字段，不要回传 `/model/info` 的整块派生字段。
 
 **改完 config.yaml 不要立刻验收，热加载是延迟的。** 实测新写的 `router_settings.fallbacks` 在 8 秒后查 `/fallback/<组>` 仍是 404 般的旧值，约 45 秒后才出现。验证要**轮询等到生效**（隔几十秒重查一次），别在第一次未命中就判定「配置写错」并回滚一个本来正确的改动。
 
@@ -253,6 +253,8 @@ DB 里的 model 行是**加密的**（`LITELLM_SALT_KEY`），读 `LiteLLM_Proxy
 - **容器 `.env` 改了不重建等于没改**：`docker compose up -d <service>` 才会让新 env 进容器；验收读 `docker inspect <container>` 里的实际值，不要读 `.env` 文件
 - **重建容器会连它自己的 json-file 日志一起清掉**，重启也会把 `docker logs --since` 能回溯的范围截断到本次启动。要事后取证就在 recreate 之前导出；要长期留证就挂载日志文件 + logrotate，别依赖 `docker logs`。**改 env 前先想清楚：这次重建会不会毁掉你正要查的证据**
 - **配额 429 不是路由 bug** —— 报配额、修 fallback，别趁机换模型代次
+- **Provider 前缀不等于计费口径**：`qwencloud/`、`qwen_ai_platform/`、`dashscope/` 共用同一套 DashScope adapter；Qwen Token Plan 要用 `qwen_ai_platform/` + 显式 Token Plan `api_base` + `QwenTokenPlan` 凭据。验证看 `LiteLLM_SpendLogs.model` 的实际 `provider/model`，不要按前缀或凭据名字猜计费
+- **Fallback 目标要按 provider/凭据建专用组**：fallback 写的是模型组名，不是裸 `provider/model`；混有多条 deployment/凭据的组（如 `deepseek-v4-flash`）可能轮询到非预期路由，Token Plan 等计费口径无法保证
 - **同一个供应商的国内版和海外版是两套计费体系**：同一套餐名，币种、Credit 换算率、档位表都不同（实测把国内 `¥1=1M Credits` 套到海外 `$1≈7M Credits` 的套餐上，结果高了约 27 倍）。按 API key 签发所在的平台查文档，别用供应商主页的价格页；报数字时连换算率一起写
 - **订阅制的"每 token 价格"必须先问用户要哪种口径**：「额度消耗」用 list rate，「实际支出」用月费摊销。两者相差数量级，不声明口径的金额会被当成错账
 - **报订阅成本时必带额度占用率**（用量 Credit ÷ 月额度）：>1 就说明要么在买加油包、要么已被降级，真实月支出远高于套餐标价 —— 这常常是整个审计里最可行动的一个数

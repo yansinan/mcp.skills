@@ -149,6 +149,8 @@ makes it real — and hand that restart to the user (never restart a gateway you
 
 ## Pitfalls
 
+- **换 provider 时 `custom_llm_provider` 不会自动跟着 `model` 改。** 把 `model` 从 `minimax/...` 改成别的 provider 后，如果旧 `custom_llm_provider: minimax` 还在，请求会失败并落到该组配置的 fallback；`x-litellm-model-id` 会指向 fallback 的部署而不是目标组。`/model/update` 时显式写目标 `custom_llm_provider`（如 `qwen_ai_platform` / `dashscope` / `minimax`），再验证 `x-litellm-model-id` 和 `LiteLLM_SpendLogs.model_group` 都是目标组。
+- **Qwen Token Plan 与 DashScope 按量付费是同一套 adapter，不是不同 provider。** `qwencloud/`、`qwen_ai_platform/`、`dashscope/` 都走 DashScope 实现；LiteLLM 官方文档明确 Token Plan/Coding Plan endpoint 尚未原生映射。要确保走 Token Plan，用 `qwen_ai_platform/deepseek-v4.1-flash`，并在模型组显式写 `api_base: https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` + `litellm_credential_name: QwenTokenPlan`；不要只靠 provider 前缀判断计费。验证时看 `LiteLLM_SpendLogs.model` 是否记录为 `qwen_ai_platform/deepseek-v4.1-flash`。
 - **Never restart a gateway you are routed through.** Editing its config and restarting it kills
   your own session mid-answer. `/model/update` needs no restart, so there is never a reason to.
 - **The gateway may run on the host, not in a container.** Read its adapter source with the host

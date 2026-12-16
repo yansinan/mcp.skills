@@ -1,14 +1,12 @@
 ---
 name: reset-bundle-skills
-description: >-
-  Batch-restore bundled skills and rebuild manifest baselines. Use the
-  bundled Python runner for optional-skill repair and provenance-safe hashes.
-version: 1.1.0
+description: "Reset bundle skills or publish one to the shared MCP corpus."
+version: 1.2.0
 author: hermes-agent-local
 license: MIT
 metadata:
   hermes:
-    tags: [skills, bundle, reset, restore, manifest, maintenance, batch]
+    tags: [skills, bundle, reset, restore, manifest, maintenance, batch, sync, publish, mcp]
     related_skills: [bundle-skill-restore-all]
 ---
 
@@ -137,6 +135,69 @@ hermes skills reset <name> --restore --rebaseline
 > snapshot tap config`。Manifest 基线由 `reset --restore` 自身隐式重建，无需额外命令。
 > 误用 `hermes skills sync --quiet` 会得到：
 > `argument skills_action: invalid choice: 'sync'`
+
+## 发布一个新 skill 到 serverhome 的 mcpChores
+
+用户说「总结技能，放到 local_share，同步到 mcp」时的完整链路。**先读这一节，不要靠猜路径。**
+
+### 1. 找到 mcpChores 实际消费的目录
+
+它**不在** `~/workspace/hermes-chores.mcp` —— 那是 x1tablet 上的父仓库，serverhome 上没有这个目录。真实链路是 LiteLLM 容器内的 stdio MCP：
+
+```bash
+# config.yaml 里 mcpChores → args: [/mcps/hermes-chores.mcp/mcp-server.py]
+grep -n -A4 'mcpChores' ~/workspace/liteLLM.docker/config.yaml
+# docker-compose.yml 里：- ./mcps:/mcps   → 宿主机就是 LiteLLM 目录下的 mcps/
+```
+
+所以 serverhome 上的 skills 检出固定在：
+
+```
+~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills
+```
+
+⚠️ **不要在 serverhome 上跑递归 `find /home/dr`** —— 目录太大，会吃满一次 180s 超时白等一轮。按上面两条命令直接定位。
+
+### 2. 迁移 + 提交（x1tablet 侧）
+
+把 skill 目录移进 `~/.hermes/skills/local_share/<分类>/<name>/`（分类目录不存在就建），然后**逐路径 add**：
+
+```bash
+cd ~/.hermes/skills/local_share
+git add <分类>/<name>
+git diff --cached --name-status | grep -c '^D'   # 必须是 0
+git commit -m "feat(<分类>): add <name> skill"
+git push origin main
+```
+
+工作树里那上百个 ` D` 是 curator 把 skill 搬进 `.archive/` 留下的，不是本次改动 —— **不要 `git add -A`**（见下方表格）。
+
+### 3. serverhome 侧拉取
+
+```bash
+S=~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills
+git -C "$S" pull --ff-only origin main
+git -C "$S" status --porcelain | wc -l    # 应为 0
+```
+
+### 4. 验证 MCP 已能看见 —— **不需要重启 LiteLLM**
+
+`mcp-server.py` 的 `handle_list_tools()` **每次请求都重新** `load_entries(CONTENT_DIR)`，没有任何缓存（`grep -nE 'cache|lru_cache' mcp-server.py` 无命中），所以拉完即生效。不要为此重启 LiteLLM —— 那会连带影响全队的模型路由。
+
+不用 MCP 客户端也能验，直接 import 那个脚本：
+
+```bash
+cd ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp && python3 -c "
+import importlib.util
+spec = importlib.util.spec_from_file_location('m','mcp-server.py')
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+es = m.load_entries(m.CONTENT_DIR)
+print('技能总数:', len(es))
+print('命中:', [e['name'] for e in es if 'SEARCH' in e['name']])
+"
+```
+
+三方数字必须一致：`len(es)` == `find "$S" -name SKILL.md -not -path '*/.git/*' | wc -l` == `git -C "$S" ls-tree -r --name-only HEAD | grep -c 'SKILL.md$'`。不一致就是有 skill 没推上去或被误删。
 
 ## 常见坑
 

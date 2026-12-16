@@ -19,6 +19,19 @@ router_settings:
 
 嵌套的代价：`stepfun` 的链是**全局的**。给它配了链之后，任何**直接**请求 `stepfun` 的调用（不只是从 `cheep` 过来的）失败时也会降到 `deepseek`。这通常是想要的（单用一个组也不该硬失败），但如果你要求 stepfun 请求必须硬失败，就用平铺写法。
 
+## Fallback 目标按 provider / 计费口径建专用组
+
+fallback 写的是**模型组名**，不是裸的 `provider/model`。如果目标必须固定到某个 provider、凭据或计费端点（例如 Qwen Token Plan 的 DeepSeek Pro/Flash），先建两个专用组，再让上游组指向它们：
+
+```yaml
+router_settings:
+  fallbacks:
+    - "Gemini": [qwen-deepseek-pro]
+    - "Gemini Fast": [qwen-deepseek-flash]
+```
+
+专用组里显式写 `model`、`custom_llm_provider`、`api_base`、`litellm_credential_name`，不要复用同名但混有多个 deployment/凭据的组（如 `deepseek-v4-flash` 可能同时有 Token Plan 和官方 DeepSeek 两条路由；fallback 进去后路由器可能轮询到另一条，计费口径无法保证）。验收看两处：`/model/info` 里该组的 `litellm_params`，以及 `LiteLLM_SpendLogs.model` 是否记录为预期的 `provider/model`。
+
 ### 链的匹配规则
 
 按 `get_fallback_model_group` 的顺序解析：**精确匹配 → 去掉前缀的匹配 → 带 provider 前缀的匹配 → 通配 `*`**。
