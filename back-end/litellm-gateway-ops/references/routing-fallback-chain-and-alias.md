@@ -183,3 +183,22 @@ docker run -d --name <svc> --network nginxNet --restart unless-stopped <image>
 不映射 `-p` 端口：这些容器是内部组件，暴露到主机端口只会多一个攻击面和一份端口管理负担。外部要访问就由 nginx 统一代理。
 
 （但如果 stdio 脚本能写成零新依赖，**优先不加容器** —— 见 `references/mcp-body.md`。少一个常驻进程就是少一份维护。）
+
+## 多模态（vision）链：fallback 落点必须是会看图的模型
+
+Hermes 的 `auxiliary.vision` 指向 LiteLLM 的 `minimax` 组。`minimax` 组主源是 MiniMax Token Plan，429 时整组走 fallback。
+**fallback 不能落 `qwen-deepseek-pro` / `-pro-mintgreen`（deepseek-v4-pro 是纯文本）**：图片请求它不报错，照常 200 然后回一句「图片没有提供」或瞎猜颜色 —— `vision_analyze` 静默失灵。
+落点必须用多模态那一档：`qwen-deepseek-flash-mintgreen`（deepseek-v4.1-flash-1214）→ `deepseek-native`。
+
+2026-12-17 四色判别实测（32×32 纯色红/绿/蓝/黄，问「什么颜色」）：
+
+| model 组 | 结果 |
+|---|---|
+| cheap / qwen-deepseek-flash-mintgreen（v4.1-flash-1214）| 4/4 正确 ✅ |
+| free（dashscope/qwen3.5-plus）| 4/4 ✅ |
+| subscripe（MiniMax-M4）| 4/4（命名偏「灰褐/浅绿/浅黄」）✅ |
+| qwen-deepseek-pro / -pro-mintgreen（v4-pro）| 瞎猜（"红色" / "图片没有提供"）❌ |
+| deepseek-native（DeepSeek 官方）| 402 月度额度用尽，没测到 |
+
+排查要点：带图请求返回 200 但答案是瞎编 → 先看响应的 `model` 字段或 `LiteLLM_SpendLogs.model` 落到哪个 deployment。`minimax` 组响应 model = `qwen_ai_platform/deepseek-v4.1-flash-1214` 才算对。
+隔离实验：建一条无 fallback 的单条探针组（`/model/new`）直接打图，看上游真实报错（本次即看到 `minimaxSubscribe` 的 429「已达到 Token Plan 用量上限」）；用完记得 `/model/delete` 传 UUID。
