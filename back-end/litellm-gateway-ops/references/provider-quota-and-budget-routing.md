@@ -107,6 +107,45 @@ StepFun 的 chat 套餐配额与生图权限是两件事：配额还有剩余，
 
 **跨机调用**：非 tailnet 主机（没有 tailscale 的 SBC）解析不了 `serverhome.tail2e6efb.ts.net`，要用 LAN 地址 `http://192.168.1.203/litellm/hermes`（`serverhome` 短名在那些机器上也不一定解析）。
 
+### 无前缀公共路径与统一 quota 快照（2026-12-17）
+
+`litellm.tail2e6efb.ts.net` 的根路径也提供同一组接口，不依赖 `/litellm/hermes` 前缀，tailnet 内无需 API key：
+
+```text
+GET  https://litellm.tail2e6efb.ts.net/balance/deepseek
+GET  https://litellm.tail2e6efb.ts.net/quota/minimax
+GET  https://litellm.tail2e6efb.ts.net/quota/stepfun
+POST https://litellm.tail2e6efb.ts.net/quota/qwen
+GET  https://litellm.tail2e6efb.ts.net/spend/gemini
+GET  https://litellm.tail2e6efb.ts.net/quota/all      # 别名：/quota
+```
+
+`/quota/all` 一次返回所有 provider 的原始响应，适合给 Hermes 状态栏、脚本、其他端口的服务用：
+
+```bash
+curl -s https://litellm.tail2e6efb.ts.net/quota/all
+```
+
+```json
+{
+  "fetchedAt": "2026-12-18T00:00:00+00:00",
+  "ok": true,
+  "providers": {
+    "deepseek": { "ok": true, "status": 200, "body": { "balance_infos": [] } },
+    "minimax":  { "ok": true, "status": 200, "body": { "model_remains": [] } },
+    "stepfun":  { "ok": true, "status": 200, "body": { "quota": {} } },
+    "qwen":     { "ok": true, "status": 200, "body": { "data": {} } },
+    "gemini":   { "ok": true, "status": 200, "body": { "remaining": 0 } }
+  }
+}
+```
+
+- `providers.<name>.body` 是 provider 原始响应；成功为 `{ok, status, body}`，失败为 `{ok:false, status, error}`（某一家失败不影响其他家）。
+- 需要归一化字段（剩余百分比、重置时间、Mintgreen 回退等）时复用 `dsh-balance`（`~/workspace/dsh-balance`）的解析/回退逻辑，不要在调用方重写。
+- 聚合路由由 `~/workspace/liteLLM.docker/quota_all.py` 在 LiteLLM 启动时挂载（和 `/spend/gemini` 同一机制）；确保 compose 已挂载 `/app/quota_all.py` 与 `/app/gemini_spend.py` 并重启 LiteLLM 后才出现。
+- serverhome 的 nginx 对这些路径做 60 秒共享 `proxy_cache`（`X-Balance-Cache: HIT|MISS`）；`/litellm/hermes/...` 与无前缀路径共用缓存键，多个 DSH 主机每分钟也只会回源每家 provider 一次。配置片段：`~/workspace/dockers/nginx.docker/conf.d/sites/{balance-cache,quota-root}.conf`，在 `11-tailscale-site.conf` 与 `13-litellm-site.conf` include；改后 `docker exec nginx nginx -t && docker exec nginx nginx -s reload`。
+- 局域网/非 tailnet 主机把域名换成 `http://192.168.1.203` 即可（11 号站点同样 include 了 `quota-root.conf`）。
+
 ### 复用 dsh-balance，不要重写解析与回退逻辑
 
 `~/workspace/dsh-balance`（GitHub `yansinan/dsh-balance`）的 `index.js` 已经是完整实现：gateway 优先 → 本地 key / Qwen console cookie / Mintgreen 备用账号 / `bl` CLI 的最后兜底、MiniMax 多平台主机探测、60s/10s 缓存、凭据脱敏。**要新做余额展示/服务时 import 它，不要另写一套 fetch+parse。**
