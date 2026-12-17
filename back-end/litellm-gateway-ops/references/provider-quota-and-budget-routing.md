@@ -90,6 +90,36 @@ quota.credit_buckets[0].used_percent
 
 StepFun 的 chat 套餐配额与生图权限是两件事：配额还有剩余，不代表 `/v1/images/generations` 支持 `step-image-edit-2`。
 
+## 从网关读各家实时余额/额度（pass-through 端点）
+
+网关的 `general_settings.pass_through_endpoints` 已把各家账户侧接口透传成统一路径（tailnet 内 `auth: false`）：
+
+| 路径 | 方法 | 作用 | 返回要点 |
+|---|---|---|---|
+| `/balance/deepseek` | GET | DeepSeek 账户余额 | `balance_infos[0].total_balance`（CNY） |
+| `/quota/minimax` | GET | MiniMax Token Plan 窗口 | `model_remains[0].current_interval_remaining_percent`（5h）/ `current_weekly_remaining_percent`（周） |
+| `/quota/stepfun` | GET | StepFun Step Plan 订阅 | `quota.credit_buckets[0].total/remaining/used_percent` |
+| `/quota/qwen/sectoken` | GET | Qwen 控制台 sec_token | `data.secToken` |
+| `/quota/qwen` | POST（form） | Qwen Token Plan 额度（Cookie→CLI 兜底） | `data.DataV2.data.data.per1MonthPercentage` 等 + `qwen_account`（mintgreen 表示备用账号） |
+| `/spend/gemini` | GET | Gemini 月度预算剩余（LiteLLM spend 折算） | `remaining/monthSpend/calls`；路由由 `gateway/gemini_spend.py` 在 LiteLLM 启动时挂载，没挂或 nginx 不放行会 403/404 → 调用方应显示 `—` 而不是猜 |
+
+**Qwen 的 POST 必须 form-encoded**（`application/x-www-form-urlencoded`），字段：`product=sfm_bailian`、`action=BroadScopeAspnGateway`、`sec_token=<sectoken>`、`region=cn-beijing`、`params=<JSON>`，其中 params JSON 的 `Api` 是 `zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage`、`V=1.0`、`Data.commodityCode=sfm_tokenplansolo_public_intl`、`Data.cornerstoneParam={console:ONE_CONSOLE, consoleSite:QIANWENAI, domain:platform.qianwenai.com, productCode:p_efm, protocol:V2, switchUserType:3}`。通用 pass-through 会把 form 重编码成 JSON 导致控制台回防刷页，所以这条要走 `gateway/qwen-quota-bridge.py` 容器而不是直透。
+
+**跨机调用**：非 tailnet 主机（没有 tailscale 的 SBC）解析不了 `serverhome.tail2e6efb.ts.net`，要用 LAN 地址 `http://192.168.1.203/litellm/hermes`（`serverhome` 短名在那些机器上也不一定解析）。
+
+### 复用 dsh-balance，不要重写解析与回退逻辑
+
+`~/workspace/dsh-balance`（GitHub `yansinan/dsh-balance`）的 `index.js` 已经是完整实现：gateway 优先 → 本地 key / Qwen console cookie / Mintgreen 备用账号 / `bl` CLI 的最后兜底、MiniMax 多平台主机探测、60s/10s 缓存、凭据脱敏。**要新做余额展示/服务时 import 它，不要另写一套 fetch+parse。**
+
+它是 DSH（cordis）插件，导出只有 `inject = ['webServer','connection','credentials']` 和 `apply(ctx)`。独立跑（例如放容器里给别的机器当服务）只需一个极小的 ctx shim：
+
+- `ctx.credentials.resolve(ref)` → 从 `KEY=VALUE` 凭据文件/环境变量返回 `{value}` 或 `undefined`
+- `ctx.webServer.register(route)` → 收集 `{kind:'prefix', path:'/api/balance', handler}`，用 `node:http` 按前缀分发 `handler(req, res, {admitted:true})`
+- `ctx.connection.admit` 只在不传 peer 时被调用；传了 peer 就跳过
+- `ctx.effect(fn)` → 立即执行 `fn()`
+
+要点：dsh-balance 的 Qwen cookie 按 `$HOME/.dsh/qwen-console-cookie`、`$HOME/.dsh/qwen-console-cookie-mintgreen` 读取（`os.homedir()` 受 `HOME` 环境变量影响）——容器里要显式设 `HOME` 并把这两个文件挂到该 `$HOME/.dsh/` 下；凭据文件用 `chmod 600`；挂载不存在的 cookie 文件时 Docker 会建目录（读取会被 catch 视为缺失，但最好先 `touch` 占位）。
+
 ## 余额守护的推荐结构
 
 1. 每 5 分钟查询 `/quota/minimax`、`/quota/stepfun`。

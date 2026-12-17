@@ -31,7 +31,7 @@ metadata:
 | 要把 config.yaml 的模型全部镜像进 DB（后续热改） | §2 的「config → DB 模型镜像」+ `references/model-config-to-db-migration.md` |
 | 要清理 free 组 / 找免费模型 / 换 Honcho embedding | `references/model-free-and-embedding-audit.md` |
 | 要接入生图模型（Qwen-Image / StepFun） | `references/image-generation-provider-onboarding.md` |
-| 要按 Provider 余额/预算做路由、查 MiniMax 额度窗口 | `references/provider-quota-and-budget-routing.md` |
+| 要按 Provider 余额/预算做路由、查 MiniMax 额度窗口、从网关读各家实时余额/额度（`/balance/deepseek`、`/quota/*`、`/spend/gemini`；复用 dsh-balance 而不是重写） | `references/provider-quota-and-budget-routing.md` |
 | 要选 Google Gemini 模型 / 对比 Google AI 订阅与 API 价格 | `references/google-gemini-model-catalog-and-pricing.md` |
 | 要升级 LiteLLM 版本 | §3 + `references/upgrade-body.md` |
 | 问「某个槽位/服务实际用的是哪个模型」 | §4 + `references/audit-body.md` |
