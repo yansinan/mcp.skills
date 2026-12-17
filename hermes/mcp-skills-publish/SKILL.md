@@ -129,6 +129,13 @@ ssh dr@100.66.66.203 'cd /home/dr/workspace/liteLLM.docker/mcps/hermes-chores.mc
 **5. 改了本地检出，线上可能一点没变。**
 同一个技能常在两处有副本：profile 里的工作副本、以及某个 MCP 仓库里的检出；此外服务端还有第三份自己的 checkout。本地字节数变大、`git status` 干净、push 成功——都不代表 MCP 返回的是新版本。唯一判据是调用那个技能工具看返回内容。相应地，**也不要因为「MCP 大概缓存了」就去重启 LiteLLM**：先 grep 服务端有没有缓存（上节），没有缓存证据的重启是全机群的无效动作。
 
+**6. 103 个「curator 归档」旧技能在本地用 skip-worktree 隐藏了。**
+本地工作树缺 103 个文件（curator 早先挪到 `~/.hermes/skills/.archive/`），但 HEAD 里仍在；而 serverhome 的 mcpChores 检出还停在旧提交、**仍在用它们提供服务**——删除一 commit、push 一同步，那批 MCP 工具就会集体消失。
+所以本机对这 103 条打了 `skip-worktree`：`git ls-files -v | grep -c '^S'` → 103，`git status` 才干净。
+- 别 `git add -A`（会把它们当删除提交）
+- 别 `git checkout -- ` / `git reset --hard`（会还原文件或清掉标记）
+- 查看：`git ls-files -v | grep '^S'`；撤销单条：`git update-index --no-skip-worktree <path>`
+
 ## 相关文件
 
 - `scripts/publish.sh` —— 本技能的执行体，5.5 KB bash，无外部依赖
