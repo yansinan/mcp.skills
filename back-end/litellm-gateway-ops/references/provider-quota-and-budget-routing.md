@@ -142,7 +142,7 @@ curl -s https://litellm.tail2e6efb.ts.net/quota/all
 
 - `providers.<name>.body` 是 provider 原始响应；成功为 `{ok, status, body}`，失败为 `{ok:false, status, error}`（某一家失败不影响其他家）。
 - 需要归一化字段（剩余百分比、重置时间、Mintgreen 回退等）时复用 `dsh-balance`（`~/workspace/dsh-balance`）的解析/回退逻辑，不要在调用方重写。
-- 聚合路由由 `~/workspace/liteLLM.docker/quota_all.py` 在 LiteLLM 启动时挂载（和 `/spend/gemini` 同一机制）；确保 compose 已挂载 `/app/quota_all.py` 与 `/app/gemini_spend.py` 并重启 LiteLLM 后才出现。
+- 聚合路由由 `~/workspace/liteLLM.docker/quota_all.py` 在 LiteLLM 启动时挂载（和 `/spend/gemini` 同一机制）；确保 compose 已挂载 `/app/quota_all.py` 与 `/app/gemini_spend.py`，并且要**重建容器**（`docker compose up -d`）才应用新增文件挂载；`docker restart` 不够。重建后 `/quota/all` 与 `/spend/gemini` 才会出现。
 - serverhome 的 nginx 对这些路径做 60 秒共享 `proxy_cache`（`X-Balance-Cache: HIT|MISS`）；`/litellm/hermes/...` 与无前缀路径共用缓存键，多个 DSH 主机每分钟也只会回源每家 provider 一次。配置片段：`~/workspace/dockers/nginx.docker/conf.d/sites/{balance-cache,quota-root}.conf`，在 `11-tailscale-site.conf` 与 `13-litellm-site.conf` include；改后 `docker exec nginx nginx -t && docker exec nginx nginx -s reload`。
 - 局域网/非 tailnet 主机把域名换成 `http://192.168.1.203` 即可（11 号站点同样 include 了 `quota-root.conf`）。
 
