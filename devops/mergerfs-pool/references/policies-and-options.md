@@ -75,6 +75,23 @@ Pool of 74.5 GiB + 149 GiB + 149 GiB, with the small disk holding 61 GiB free an
 
 The `epmfs` row is the failure mode to watch for: the user asked for the small disk to be used, `df` looked healthy, and nothing went there.
 
+### Why creating the directory on another branch does not divert writes
+
+Pair that table with the `minfreespace` pitfall in `SKILL.md`: a saturated branch under an `ep*` policy makes one directory unwritable, and the intuitive repair — `mkdir` the same relative path on a roomier branch — only works for `epmfs`.
+
+Measured on the same pool, after the small disk fell to 4.29 GB free (below a `minfreespace=4G`, which is 4,294,967,296 B) and the affected path was manually created on a 145 GB-free branch as well, so two branches held it:
+
+| Policy | Branches holding the path | Where the next file landed |
+|---|---|---|
+| `eplfs` | small + large | the **small, saturated** branch — it picks the least free of the candidates |
+| `epmfs` | small + large | the **large** branch |
+| `eplfs` | none (staging cleared) | the fullest branch globally — `lfs` fallback |
+| `epmfs` | none | the emptiest branch globally — `mfs` fallback |
+
+The bottom two rows are the decisive part: `epmfs` is the only create policy that reaches the empty branch in **both** states, and `eplfs` reaches the saturated one in both. `moveonenospc` does not rescue the `eplfs` case — it relocates a file that has already failed with ENOSPC, so the retry lands elsewhere while the next new file restarts the cycle on the pinned branch.
+
+Diagnose in bytes, not rounded units — `df -h` rendered that branch as a comfortable "4.0G" while `df -B1 --output=avail` showed it 856 KB short of the threshold.
+
 ## Mount options that matter, by group
 
 ### Branch and mountpoint

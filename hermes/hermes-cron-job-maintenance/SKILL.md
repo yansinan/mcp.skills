@@ -23,7 +23,21 @@ metadata:
 - 要在 cron 里提交 git 却担心误删
 - 要给一个跑几小时到一天的作业挂周期性进度简报
 
+## 省 token：机械步骤挪到 `script` 字段
+
+agent 模式 job 也能带 `script`（`--script <相对名>`）—— 每轮触发时先跑该脚本（在 `$HERMES_HOME/scripts/` 下，必须是**相对路径**），
+其 stdout 自动注入 agent 上下文（`cron/jobs.py`：`script: stdout is injected as prompt context`）。
+prompt 里只留「怎么读这段输出、怎么归纳」，别让 agent 自己起终端重跑固定命令（那要占多轮 tool call 的 token）。
+`no_agent=true` + `script` 则是纯脚本 job：stdout 直接投递（见铁律 1）。
+
 ## 铁律 1：投递目标只认 `inbox`
+
+例外：`no_agent`（纯脚本）job 不能投 `inbox` —— 它不产生 run session，Inbox 没东西可归档。
+`hermes cron edit <id> --no-agent` 时报：`deliver 'inbox' needs an agent run ... Use 'local', 'origin' or a platform target instead.`
+纯脚本 job 就用 `origin`（webui 会话已注册时 delivered）或 `local`。
+
+`hermes cron pause` 偶发 `[Errno 5] Input/output error`（gateway 没跑时）→ 直接改 `~/.hermes/cron/jobs.json`：
+`enabled=false` / `state="paused"` / `paused_at` / `paused_reason`，改前 `cp` 一份 `.bak-<date>-pause`，改完 `hermes cron list` 复核。
 
 | deliver | 实际结果 |
 |---|---|
@@ -49,6 +63,12 @@ print(d.execute('select status,error from deliveries order by rowid desc limit 5
 ```
 
 判定标准：`executions.status='completed'` **且** `delivery_outcome='delivered'` **且** `deliveries.status='delivered'`。
+
+## 审计「某时间窗的 cron 是否产生模型流量」
+
+- `jobs.json` 的 schedule 是配置；`executions.db` 的 `started_at` 才是窗口内执行事实。按窗口查 `executions`，不要只看 `last_run_at`。
+- `no_agent=true` 的脚本 job（watchdog、探针）只跑脚本，不调用 LLM；它的执行次数不能算成模型调用。
+- 一次性任务完成后 `enabled=false` / `next_run_at=null`，要用 `last_run_at` 判断是否落在窗口；`next_run_at` 停在过去日期的 job 往往是停摆配置，别当成正在跑。
 
 ## 铁律 3：模型名不要写死在 prompt 里
 

@@ -27,6 +27,7 @@ metadata:
 | 模型直连正常、走网关就坏（图片丢失、参数被丢、空流） | §2 + `references/routing-body.md` |
 | 要换模型版本 / 改 fallback / 换调用方配置 | §2 的「改哪个层」表 + `references/routing-model-group-version-bump.md` |
 | 要把 fallback 链分层（先跳 A、A 再跳 B）/ 把组改名但旧名继续可用 | §2 的「fallback 链与组别名」+ `references/routing-fallback-chain-and-alias.md` |
+| 要做「Token Plan 额度用尽自动转第二个 Token Plan、原生只作最后兜底」的双层阶梯 | `references/two-tier-token-plan-ladder.md` |
 | 要把 config.yaml 的模型全部镜像进 DB（后续热改） | §2 的「config → DB 模型镜像」+ `references/model-config-to-db-migration.md` |
 | 要清理 free 组 / 找免费模型 / 换 Honcho embedding | `references/model-free-and-embedding-audit.md` |
 | 要接入生图模型（Qwen-Image / StepFun） | `references/image-generation-provider-onboarding.md` |
@@ -36,10 +37,12 @@ metadata:
 | 问「某个槽位/服务实际用的是哪个模型」 | §4 + `references/audit-body.md` |
 | 问「谁在烧 token / 谁在花钱」，或某个服务消耗异常 | §4 的「按钱排序」+ `references/audit-body.md` 的 4b/4c |
 | 问「某个时间段（某天某小时）是谁在消费」/ 查某次费用尖峰 | §4 的「按时间窗归因」+ `references/audit-body.md` 的 4e |
+| 问「某模型原生流量」/ 同名转售模型（Qwen Token Plan 的 DeepSeek）怎么区分 / 多主机（Hermes/DSH/cron）谁在直连 | §4 + `references/audit-body.md` 的 4h |
 | 要按功能拆分归因（同一别名被多个槽位共用） | §4 + `references/audit-body.md` 的 4c/4d |
 | 要把某个服务的花费从其他消费者中隔离出来（共用一个注入 key） | §4 的「计量隔离」+ `references/audit-body.md` 的 4d |
 | 要确认「某服务是否彻底不再使用某 provider」/ 查失败记录 | §4 的「彻底不用 X 模型」+ `references/audit-body.md` 的 4f |
 | 某个组花费一直记 $0 / 要给它补价格 / 供应商按人民币计且分高峰闲时 / 订阅套餐（Token·Credit Plan）怎么折算 | §4 + `references/audit-body.md` 的 4g |
+| 要做 LiteLLM 整体配置体检 / 提优化建议（未用凭据、零流量组、缺价、mode 缺失、重复组、错误聚合、管理端点暴露） | §4 + `references/audit-body.md` 的 4i |
 | 问「某服务的自动化任务有哪些」/ 为什么凌晨花钱最多 | §4 的「夜间尖峰多是空闲门控批处理」+ `references/audit-honcho-service-model-config.md` 的 Scheduled automation |
 | 选 chat/completions vs responses，或查端点弃用时间 | §5 + `references/api-body.md` |
 
@@ -135,17 +138,19 @@ find <new-skill-dir> -mindepth 2 \( -name README.md -o -name index.md \)
 
 **改完 config.yaml 不要立刻验收，热加载是延迟的。** 实测新写的 `router_settings.fallbacks` 在 8 秒后查 `/fallback/<组>` 仍是 404 般的旧值，约 45 秒后才出现。验证要**轮询等到生效**（隔几十秒重查一次），别在第一次未命中就判定「配置写错」并回滚一个本来正确的改动。
 
+**给单个 deployment 设 timeout（生图必备）**：`router_settings.timeout: 120` 对 47–84s 的生图余量太薄。用 `POST /model/update` 传**部分** `litellm_params`（`{"timeout": 300}`）即可 —— 该端点按 merge 写入，不会清掉原有 `model` / `litellm_credential_name` / `api_base`（回读 `/model/info` 的 `litellm_params.timeout` 确认，并抽查一条非目标组没被改动）。判据：`/model/info` 里 `mode == 'image_generation'` 的 deployment 逐个设，先试 1 个再批量。
+
 **改前缀只动一行**：`deepseek/deepseek-flash` → `openai/deepseek-flash` 能让原生 `deepseek_web_search` 工具透传；`model_name` 保持不变，所以 fallback 和所有调用方都不用改。
 
 ### fallback 链与组别名
 
 **fallback 链可以嵌套**：一个 fallback 目标自己失败时，路由器会解析**那个目标自己的链**继续往下。所以 `cheep: [stepfun]` + `stepfun: [deepseek]` 是有效的分层写法，不必在 `cheep` 里重复列 `deepseek`。平铺写法（`cheep: [stepfun, deepseek]`）同样有效且更直观 —— 两种**不要混用**。嵌套的代价是中间组的链是全局的，直接请求该中间组也会走到它的降级。
 
-**组改名用 `router_settings.model_group_alias`**，不要用 `/model/new` 建同 upstream 的新组（那会变成两批 deployment 被负载均衡）：`cheap: cheep` 让新名与旧名共享同一批 deployment 和同一条链。调用方有自己的模型白名单，别名必须也登记进去。
+**组改名用 `router_settings.model_group_alias`**，不要用 `/model/new` 建同 upstream 的新组（那会变成两批 deployment 被负载均衡）：`cheap: cheep` 让新名与旧名共享同一批 deployment 和同一条链。调用方有自己的模型白名单，别名必须也登记进去。**别名是相加不是替换**：加完 alias 后 `/model/info` 里该组会同时列出自己原来那条 deployment 和目标的 deployment（同 id 出现两遍）→ 要「收掉」重复组还得 `POST /model/delete` 删它自己那条 `model_info.id`，删完几条名字才指向同一个 UUID。
 
 **验证语义用隔离实验，不要改生产配置**：请求体里的 `fallbacks` 会**替换**路由器的链，配合一个指向死端口的临时组就能跑出平铺/嵌套/对照三组矩阵。对照组是必需的 —— 没有它，嵌套成立也可能只是巧合。现成探针：`scripts/routing-fallback-chain-probe.py`。
 
-**config → DB 模型镜像**：把 `model_list` 用 `scripts/model-mirror-config-to-db.py` 幂等灌进 DB，过渡期两套同名组同时负载均衡，平稳后再注释 config 并重启一次；之后模型改动可全热加载。**别名不改变 fallback 查找键** —— `${旧名}` 和 canonical 名要各写一条 fallback，否则旧名会绕过链直接报错（实测 429）。细节：`references/model-config-to-db-migration.md`。
+**config → DB 模型镜像**：把 `model_list` 用 `scripts/model-mirror-config-to-db.py` 幂等灌进 DB，过渡期两套同名组同时负载均衡，平稳后再注释 config 并重启一次；之后模型改动可全热加载。**别名不改变 fallback 查找键** —— `${旧名}` 和 canonical 名要各写一条 fallback，否则旧名会绕过链直接报错（实测 429 `No deployments available … Passed model=<canonical>`）。反过来，alias 名字作别的链的 target 能正常解析（实测 Gemini Fast 链里的 alias 目标照常 200）。细节：`references/model-config-to-db-migration.md`。
 
 → 完整内容：`references/routing-body.md`；探针脚本：`scripts/routing-group_probe.py`、`scripts/routing-vision_probe.py`；链与别名：`references/routing-fallback-chain-and-alias.md`
 
@@ -204,7 +209,43 @@ hermes config set image_gen.openai.base_url http://<host>/litellm/hermes/v1   # 
 
 验收要用**新进程** `hermes chat -q "调用 image_generate 生成…"`：长驻 gateway 的工具表在会话开始时确定，改完 provider 配置旧会话里看不到新工具。**别**用 `~/.hermes/hermes-agent/venv/bin/python` 直接 import provider 做判断——那个 wrapper 会把脚本执行两遍，第二遍配置读成空，能把正常配置误报成 `auth_required`。
 
-**注入式 location 会连管理端点一起暴露。** 若被注入的 key 带 admin 权限（实测 Hermes key 能 `/key/generate`、`/key/list`、`/user/list`），那么 `location /litellm/<svc>/` 后面任何人都能无鉴权建/删 key。补完路径后必查一次：`curl -o /dev/null -w '%{http_code}' <url>/key/list`（200 = 已暴露）。要收口就在同文件加 `location ~ ^/litellm/<svc>/(key|user|team|model|config|global|cache|budget|credential)\b { return 403; }`，注意正则 location 优先于前缀 location，别把 `/v1/...` 也挡进去。
+**注入式 location 会连管理端点一起暴露。** 若被注入的 key 带 admin 权限（实测 Hermes key 能 `/key/generate`、`/key/list`、`/user/list`），那么 `location /litellm/<svc>/` 后面任何人都能无鉴权建/删 key。补完路径后必查一次：`curl -o /dev/null -w '%{http_code}' <url>/key/list`（200 = 已暴露）。要收口就加一条覆盖全通道的正则（注意复数）：
+
+```nginx
+location ~ ^/litellm/[^/]+/(keys?|users?|teams?|organizations?|credentials?|config|global|cache|budgets?|models?|model_group_alias|audit|spends?)(/|$|_) { return 403; }
+```
+
+- 用 `[^/]+` 而不是写死一个 `<svc>`：同台 nginx 常有多个注入通道（hermes/dsh/temp/copilot/embedding/honcho/headroom），一个正则全盖。
+- **必须带复数**：`credential\b` 匹配不到真正的 `/credentials`（实测加完规则复查，它仍 200）。
+- `models?` 也会被这条命中，所以 models 的放行正则要**排在这条前面**（nginx 取配置里第一条命中的正则）。
+- 正则 location 优先于前缀 location，别把 `/v1/...` 也挡进去。
+- 两个 vhost（litellm 专用块 + serverhome 块）都要这组正则 → 写进 `conf.d/sites/<name>.conf` 共享 include，两处 `include`，改一处两处生效。
+
+**每个注入 key 的通道也要有 models 入口。** 光靠前缀透传 `…/litellm/<chan>/models` 有时碰巧 200（上游有 `/models`），但不能保证；显式加一条正则（与 403 同文件、放前面）：
+
+```nginx
+location ~ ^/litellm/[^/]+/(v1/)?models$ {
+    proxy_set_header Authorization "";
+    proxy_set_header Authorization "Bearer <key>";
+    rewrite ^ /v1/models break;     # 正则 location 的 proxy_pass 不能带 URI
+    proxy_pass http://litellm:4000;
+}
+```
+
+- 正则 location 里 `proxy_pass` 带 URI 会让 `nginx -t` 报 `cannot have URI part in location given by regular expression` → 用 `rewrite ... break` + 裸 `proxy_pass http://host;`。
+- 多 vhost 的通道不一定齐：一个块里有 copilot/embedding/honcho/headroom，另一个没有 → 逐条对着补齐（连同 `location = …` 的 301）。
+- 验收：两 host × 全通道 × `models`/`v1/models` 的**状态码矩阵**（`curl -H "Host: <server_name>"` 钉头），外加一条真 chat 回归 200、admin 路径 403。
+
+**短路径（不带 `/litellm` 前缀）也要有 —— 消费者拿到的 base URL 常常就是 `https://litellm.<tailnet>/<chan>/…`。** 只做 `location /litellm/<chan>/` 时，`/hermes/models` 会落到兜底 `location /` 变成裸 404（`/litellm/hermes/models` 却是 200 —— 上游恰好有 `/models`，所以不看配置只看行为会被骗过去）。做法：把每个通道的 `location /litellm/<chan>/` 块（连同 `= /litellm/<chan>` 的 301、honcho 的 slot `rewrite`、headroom 的 `error_page` 回退）复制一份、把 `/litellm/<chan>` 替换成 `/<chan>`；guard 里两条正则改成可选前缀：
+
+```nginx
+location ~ ^/(?:litellm/)?(?:hermes|dsh|temp|copilot|embedding|honcho|headroom)/(?:v1/)?models$ { … }
+location ~ ^/(?:litellm/[^/]+|hermes|dsh|temp|copilot|embedding|honcho|headroom)/(keys?|users?|teams?|organizations?|credentials?|config|global|cache|budgets?|models?|model_group_alias|audit|spends?)(/|$|_) { return 403; }
+```
+
+验收补短路径矩阵：`/hermes/models` `/dsh/v1/models` … 200、`/hermes` 301、`/hermes/key/list` 403、POST `/hermes/v1/chat/completions` 200。
+
+**往 nginx 配置里写正则时，别让 `$` 经过 ssh heredoc 的转义。** 双引号 ssh 命令里写 `\\$` 会落成 `\$`（PCRE 里是字面 `$` 而不是行尾锚点）：`nginx -t` 通过、请求却永远匹配不上。改完 `python3 -c "print(repr(line))"` 看一眼，或用 `chr(36)` 拼。
 
 **按钱排序，不按 token 排序。** token 占比和 spend 占比能差一个数量级（实测某服务占 2.7% token / 24.9% spend：小流量走贵链路，免费组吃掉了绝大部分 token）。回答「谁在烧钱」必须 `order by sum("spend") desc`，同时看**单次平均 token** —— 均值远高于同类（如 21k vs 2k）是 prompt 过大，不是调用过多。反过来，一个组 token 极高但花费近零，多半是大部分流量走了免费上游：要 `group by "model"` 拆开看可计费的那部分，否则免费负载会被误报成最大消费者。
 
@@ -253,8 +294,18 @@ DB 里的 model 行是**加密的**（`LITELLM_SALT_KEY`），读 `LiteLLM_Proxy
 - **容器 `.env` 改了不重建等于没改**：`docker compose up -d <service>` 才会让新 env 进容器；验收读 `docker inspect <container>` 里的实际值，不要读 `.env` 文件
 - **重建容器会连它自己的 json-file 日志一起清掉**，重启也会把 `docker logs --since` 能回溯的范围截断到本次启动。要事后取证就在 recreate 之前导出；要长期留证就挂载日志文件 + logrotate，别依赖 `docker logs`。**改 env 前先想清楚：这次重建会不会毁掉你正要查的证据**
 - **配额 429 不是路由 bug** —— 报配额、修 fallback，别趁机换模型代次
-- **Provider 前缀不等于计费口径**：`qwencloud/`、`qwen_ai_platform/`、`dashscope/` 共用同一套 DashScope adapter；Qwen Token Plan 要用 `qwen_ai_platform/` + 显式 Token Plan `api_base` + `QwenTokenPlan` 凭据。验证看 `LiteLLM_SpendLogs.model` 的实际 `provider/model`，不要按前缀或凭据名字猜计费
+- **Provider 前缀不等于计费口径，model 名也不等于原生 provider**：`qwencloud/`、`qwen_ai_platform/`、`dashscope/` 共用同一套 DashScope adapter；Qwen Token Plan 要用 `qwen_ai_platform/` + 显式 Token Plan `api_base` + `QwenTokenPlan` 凭据。`qwen_ai_platform/deepseek-v4.1-flash` 是 Qwen 托管的 DeepSeek，不是 `api.deepseek.com` 原生；判定原生看 `custom_llm_provider` + `api_base` + `model like 'deepseek/%'`，不要看 model 字面。验证看 `LiteLLM_SpendLogs.model` 的实际 `provider/model`，不要按前缀或凭据名字猜计费
 - **Fallback 目标要按 provider/凭据建专用组**：fallback 写的是模型组名，不是裸 `provider/model`；混有多条 deployment/凭据的组（如 `deepseek-v4-flash`）可能轮询到非预期路由，Token Plan 等计费口径无法保证
+- **一个组里混放 native 和 Token Plan deployment = 无法保证优先级**：LiteLLM 组内是**负载均衡**不是**优先级**。要「TP 优先 → native 兜底」必须拆成两个组（native 单独成组，挂在 fallback 链末尾），否则两套凭据会被随机轮询
+- **fallback 链里不要留 `free` 组**：`free` 组含 openrouter/github_copilot 免费模型，挂在链尾等于把流量泄到第三方。2026-12-17 实测：删掉 `free` 后落到 openrouter/copilot 的调用从每天几十次降到 **0**
+- **`/fallback/<组>` 返回的字段是 `fallback_models`**（不是 `fallbacks`）。读错字段会误判成「配置没生效」并白等一轮
+- **终端回显会把密钥打码（只显示头尾几个字符）—— 那是掩码不是真值。** 把 `cat` 出来的掩码写进 `/credentials` 会返回 200 但存的是假 key；真 key 必须由远端脚本自己 `open()` 文件、在脚本内调 API（只打印长度/前后缀自检，明文不进 transcript）
+- **`/model/info` 里 `model_info.mode` 为 null 的 deployment 会被客户端当 completion 跳过**（chat 组缺 mode 就选不到）→ `/model/update` 只补 `{id, mode}` 即可热修
+- **spend log 的错误详情在 `metadata->'error_information'->>'error_message'`（配 `error_code`）**，没有 `error_str`；按 `model_group` 聚合 + 按小时看，才能分出「正在失败」与「历史失败」
+- **`/health` 会做 live 检查，实测 >60s 超时**；体检看 `docker inspect .State.Health`，别拿 curl /health 当快检
+- **同组内两个 deployment 的 id 会在 `/model/update` 后变**：改组前用 `/model/info` 重新取当前 id，不要用早先 SQL 查到的 id 去 update（会 400 `model not found`）
+- **Token Plan 能做生图，但 `api_base` 必须写 Token Plan 主机的 native 生图完整路径**：`https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation`（是 `.../generation`，不是 `.../image-generation`）。写 `/compatible-mode/v1` 会被 dashscope 生图 adapter 重定向回 dashscope.aliyuncs.com → 401 `InvalidApiKey`；写根域名也补不出路径（`resolve_dashscope_endpoints()` 把 `token-plan.`/`trial.` 列入 `_EXCLUDED_WORKSPACE_PREFIXES`）；只有 path 以 `/api/v1/` 开头才原样使用。TP 上可用生图模型：`qwen-image-3.0-pro`、`wan2.7-image`（`qwen-image-3.0` 404）
+- **别用 `/compatible-mode/v1/chat/completions` 生图**：能通但返回 DashScope 原生形状 `output.choices[...]`，OpenAI chat adapter 报 `provider returned a response with no 'choices'`。另外 `/v1/images/generations` 的响应头**不带** `x-litellm-model-group`，验收要看 spend logs 的 `model_group`+`model`
 - **同一个供应商的国内版和海外版是两套计费体系**：同一套餐名，币种、Credit 换算率、档位表都不同（实测把国内 `¥1=1M Credits` 套到海外 `$1≈7M Credits` 的套餐上，结果高了约 27 倍）。按 API key 签发所在的平台查文档，别用供应商主页的价格页；报数字时连换算率一起写
 - **订阅制的"每 token 价格"必须先问用户要哪种口径**：「额度消耗」用 list rate，「实际支出」用月费摊销。两者相差数量级，不声明口径的金额会被当成错账
 - **报订阅成本时必带额度占用率**（用量 Credit ÷ 月额度）：>1 就说明要么在买加油包、要么已被降级，真实月支出远高于套餐标价 —— 这常常是整个审计里最可行动的一个数
@@ -262,5 +313,8 @@ DB 里的 model 行是**加密的**（`LITELLM_SALT_KEY`），读 `LiteLLM_Proxy
   wrapper shell 命令行里，看起来「永远在运行」。用 `process_manage poll` 或读它写的日志
 - **别用 shell 管道聚合几万行 JSON 日志** —— 会超时；用 `execute_code` 读文件算分位数
 - **ssh 里跑 psql 别把 SQL 塞进行内引号** —— `ssh host 'psql -c "… like '\''d698%'\''"'` 里的引号和 `$$` 会被**远端** shell 先展开（`$$` 变 PID），报 `trailing junk after numeric literal at or near "1310626d698"`。SQL 一律走 stdin：`ssh host 'docker exec -i litellm_db psql -U llmproxy -d litellm -tA' <<'SQL' … SQL`；`<<'SQL'` 的引号同时挡住本地展开。查 honcho 库、查 nginx 日志同理
+
+- **serverhome 上有第二个 docker daemon**：litellm / litellm_db / nginx / honcho / searxng 都挂在 `unix:///run/docker-second.sock`（`~/.local/bin/docker` 只是设 `DOCKER_HOST` 的 wrapper）；默认 `/var/run/docker.sock` 只有 openwrt 那两个容器。脚本里 `subprocess.run(['docker', …])` 可能落到错 daemon（报 `No such container: litellm_db`）→ 一律显式 `docker -H unix:///run/docker-second.sock`
+- **给 nginx 加完 admin 403 收口后，自己再调管理 API 也会 403**：改走 `http://127.0.0.1:4000`（该端口有发布，未带 key 返回 401）+ 从 nginx conf 里用正则抽出的注入 Bearer（脚本内读、不打印）；别为了调 API 去回滚 403
 
 > mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。

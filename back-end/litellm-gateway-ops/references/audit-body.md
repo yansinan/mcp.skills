@@ -383,6 +383,35 @@ Target by `model_id`, never `model_name`: several groups can point at the same u
 the deployments whose `litellm_params->>'model'` is the unpriced one need the fix. Do **not** use
 `/model/update` — it refuses config-owned models and has dropped the deployment on failure.
 
+**实测 `/model/update` 带价格字段会静默不落盘。** v1.112.1 的 legacy 更新路径
+（`legacy_update_model_info_changes` → `without_server_derived_pricing`）把 pricing 字段直接剥掉：
+请求里带 `input_cost_per_token` 等返回 200，但 DB 的 `model_info` 里查不到；同一批里还有组被写进
+**非提交值**（提交 1e-6/2.7e-6 落库 5.39e-8/1.79e-7）。所以补价只能走下面的 SQL。写完必须回读
+`/model/info` 对照数值，别看 200 就当成功。
+
+一句话提醒：整段 SQL 含 `create table` / `update` 时走 `ssh … docker exec -i … psql` 可能被审批
+系统拦（含 `drop table` 更甚）——把备份表 + 全部 update 写成一份脚本一次性提交、等批准，不要拆成
+多条去试探。
+
+**SQL 写完后 `/model/info` 可能仍是旧值：模型列表是代理的内存快照，不随 DB 改变。** 判据：DB 里
+`model_info->>'input_cost_per_token'` 有值、`/model/info` 却是 `null` → 就是内存缓存，别回滚 SQL。
+不重启生产时用一次「建临时组 + 删」触发全量重建：`POST /model/new`（临时 `zz_…` 组）→
+`POST /model/delete`，之后 `/model/info` 就显示新价格（实测这一步后五组价格一起出现）。
+
+**价格从哪来（拿不到准确价就不写）。**
+
+| 情形 | 取数 |
+|---|---|
+| 官方有 USD 页（MiniMax / StepFun 国际站） | 直接抄 `$/M` → 除 1e6 |
+| 只有 CNY 页（阿里云百炼） | 按固定汇率折 USD（如 ¥7.2/$），报告里写明汇率 |
+| `litellm.model_cost` 已有同款条目（如 `deepseek/deepseek-flash`） | 直接抄它的 in/out |
+| 订阅制 Token Plan / Credit Plan | **没有按量单价 → 留空不写**，别拿公开价冒充账单 |
+
+字段：chat → `input_cost_per_token` + `output_cost_per_token`（可加 `cache_read_input_token_cost`）；
+embedding → 只 `input_cost_per_token`；生图 → `output_cost_per_image`（每张价，`cost_calculator` 按图片数计）。
+**「在 `litellm.model_cost` 里」不等于有价**：有的条目只有 `mode` 没有 cost 字段（如
+`dashscope/qwen-image-3.0-pro`），要判 `'input_cost_per_token' in e` 而不是 `k in model_cost`。
+
 **LiteLLM prices in USD per token and cannot express time-of-day rates.** When the provider bills
 in CNY with peak/off-peak tiers, collapse it to one weighted number from the *observed* call-time
 distribution, not from the sticker price:
@@ -469,6 +498,120 @@ the gap is price or shape — otherwise you tune the wrong lever.
 **`cache_hit` is unreliable, so input prices at the miss rate.** The column reads `false`/`null`
 even on workloads that clearly enjoy prefix caching. A backfilled figure is therefore an *upper
 bound* on the input side; say so when the magnitude matters.
+
+### 4h. 原生 provider vs 同名转售模型：不要用 model 字面判断
+
+“DeepSeek 原生有流量”不等于 `model` 名里出现 `deepseek`。Qwen Token Plan 也提供
+`deepseek-v4.1-flash` / `deepseek-v4-pro`，在 spend log 里是：
+
+```text
+model_group = cheap
+display model = qwen_ai_platform/deepseek-v4.1-flash
+custom_llm_provider = qwen_ai_platform
+api_base = https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+```
+
+这走的是 Qwen Token Plan，**不是** `api.deepseek.com` 的 DeepSeek 原生。
+
+**原生判定只认这三个特征之一：**
+
+```sql
+custom_llm_provider = 'deepseek'
+OR api_base ILIKE '%api.deepseek.com/v1%'
+OR model LIKE 'deepseek/%'
+```
+
+**排除余额/健康探针。** 余额查询会写成 `model_group = ''`、`model = 'unknown'`、
+`api_base = 'https://api.deepseek.com/user/balance'`、`total_tokens = 0`，每小时几十条；
+它们不是聊天流量。通用排除条件是 `model_group IS NOT NULL AND model_group <> ''`。
+
+**按小时 + 模型组 + provider + 计费 base 汇总：**
+
+```sql
+select to_char("startTime" + interval '8 hours','HH24') as hkt_hour,
+       model_group, model, custom_llm_provider, api_base,
+       metadata->>'user_api_key_alias' as key_alias,
+       count(*) calls, sum(total_tokens) tok, round(sum(spend)::numeric,4) spend
+from "LiteLLM_SpendLogs"
+where "startTime" >= '<utc_start>' and "startTime" < '<utc_end>'
+  and model_group is not null and model_group <> ''
+group by 1,2,3,4,5,6 order by 1, calls desc;
+```
+
+**把 `api_key` 还原成 key_alias。** spend log 的 `api_key` 是 sha256 哈希，和
+`LiteLLM_VerificationToken.token` 可以等值关联（不要打印原始 key）：
+
+```sql
+select s."startTime", s.model_group, s.model, v.key_alias,
+       s.requester_ip_address, s.prompt_tokens, s.completion_tokens
+from "LiteLLM_SpendLogs" s
+left join "LiteLLM_VerificationToken" v on v.token = s.api_key
+where s."startTime" >= '<utc_start>' and s."startTime" < '<utc_end>'
+  and s.model_group is not null and s.model_group <> ''
+order by s."startTime";
+```
+
+`requester_ip_address` 常是 nginx 容器地址（如 `172.20.0.7`），不是真实客户端。要证明是
+哪台机器/哪个会话，用**时间戳逐条对照**消费者日志：Hermes 看 `~/.hermes/logs/agent.log`
+的 `model=... provider=...` / session id / `API call #`；同一秒的 spend 行和 agent 行能一一对上。
+`~/.hermes/auth.json` 的 `credential_pool.<provider>.request_count` 是**累计值**，不是本次窗口
+证据，别拿它当“这段时间调用过原生”。
+
+**结论要写清“原生 = 0”而不是“没看到”。** 若原生聊天调用为 0，就说流量来自同名转售模型；
+如果用户仍在供应商控制台看到原生用量，下一步查其他直连客户端（DSH、独立脚本、另一台主机）
+和统计时区，别继续在已经排除的 Hermes/LiteLLM 里猜。
+
+**多主机/多客户端排查顺序（原生 = 0 但仍怀疑有直连）：**
+
+1. **Hermes fleet。** 每台主机读 `~/.hermes/config.yaml` 的 `model.default`、
+   `fallback_providers[]`、`auxiliary.*`、`moa.presets.*`，再读 `~/.hermes/auth.json` 的
+   `credential_pool`。`request_count` 是**累计值**，不能证明窗口内调用过；窗口事实看
+   `~/.hermes/logs/agent.log` 的 `model=... provider=...` 行，以及
+   `~/.hermes/cron/executions.db` 的 `started_at`。
+2. **DSH。** 读 `~/.dsh/profiles/*/cordis.patch.yml` 的 `llm-pi-ai` 行：`provider`、
+   `baseURL`、`agent-default-model`。`baseURL` 指向 `/litellm/.../v1` 就仍是网关流量，
+   不是原生直连；Windows 主机用 `cmd /c type C:\\Users\\<user>\\.dsh\\profiles\\desktop\\cordis.patch.yml`。
+   活动证据看 `~/.dsh/sessions/*/session.v4.jsonl.zstd` 的 mtime 和 `~/.dsh/logs/`；
+   DSH 自己的定时任务在 `~/.dsh/storages/schedule.json`，不要只查 Hermes cron。
+3. **Cron。** `jobs.json` 是配置，`executions.db` 才是窗口内执行事实；只查
+   `started_at` 落在窗口内的行。`no_agent=true` 的脚本 job（watchdog 等）不调用 LLM，
+   执行次数不能算成模型流量。
+4. **归因到主机。** 同一 `key_alias`（如 `Hermes`）可能覆盖多台主机；spend log 的
+   `requester_ip_address` 常是 nginx 容器地址（如 `172.20.0.7`），不是客户端 IP。
+   用**时间戳逐条对照**各主机 `agent.log` 的 `API call #` / session id，才能把 spend 行
+   落到具体主机和会话。
+
+如果四层都为零，就明确写“原生聊天调用 = 0，仅余额/健康探针”，并把下一步限定为供应商
+控制台时区、账号口径或其他未接入的直连客户端；不要为了给结论而把同名转售模型报成原生。
+
+### 4i. 整体配置体检（「审计一下当前配置、提优化建议」按这张表走）
+
+逐项取数、只读、每项带证据 + 建议，别只报数字。
+
+| 体检项 | 怎么查 | 判定 / 建议 |
+|---|---|---|
+| 库存与漂移 | `/model/info` 的组数 / deployment 数 / 凭据数 | 与上次快照比组数大变（如 121→39）而 `LiteLLM_AuditLog` 为 0 行 → 来源不明，如实标注待确认 |
+| 未用凭据 | 凭据名 − 各 deployment 的 `litellm_credential_name` 集合 | 差集里的可删（先确认没有 `os.environ/` 引用） |
+| 零流量组 | `/model/info` 组名 − 30 天 spend log 的 `distinct model_group` | 差集还要再减掉所有 fallback 链的 target（`fallbacks` 的值集）——被引用的组不能删；刚建的兜底组必然在差集里，别误删。删前把这组的 `/model/info` 行整段导出成 JSON 存档 |
+| 组内 blocked deployment | `/model/info` 的 `model_info.blocked` | blocked 的那条永远选不到（连调 8 次全落同一条 = 其余被 block 了，不是随机）；清掉 blocked 的，只留活的 |
+| 缺价 | `model_info.input_cost_per_token is null` | 该组 spend 恒 $0（见 4g）；先补价再谈成本 |
+| mode 缺失 | `model_info.mode is null` | 客户端当 completion 跳过 → `/model/update` 只补 `{id, mode}` 热修 |
+| 重复 upstream | 同 `model` + 同凭据挂在多个 group 名下 | `model_group_alias` 收成一条链，否则 N 条链要同步改 |
+| fallback 链自检 | 每条链的每个 target ∈ 组名 ∪ alias | 悬空引用 = 重启后降级断链；链里别留 `free` |
+| 上游故障聚合 | `metadata->'error_information'->>'error_message'` 按 `model_group` 聚合，再按小时看 | 分出「正在失败」与「历史失败」；402=余额耗尽、429=额度/配额、403=key 无该模型权限 |
+| 表体积 | spend log 表大小 + `call_type='pass_through_endpoint'` 行占比 | 大头常是 quota 轮询；算 share 前排除 `model='unknown' and model_group=''` |
+| 配置一致性 | 宿主 vs 容器 `config.yaml` sha256；容器 restarts / health | 不一致 = stale bind mount；restarts≠0 是回归信号 |
+| 管理端点暴露 | 无 header curl `/key/list` `/user/list` `/credentials` `/model/info` | 200 = nginx 注入的 key 带 admin；nginx 加 403 正则收口 |
+| 超时余量 | 生图实测耗时 vs `router_settings.timeout` | 生图 47–84s 而 timeout=120 → 给图片 deployment 单独 `timeout: 300` |
+| 备份垃圾 | `config.yaml.bak*` 数量 | 20 个 / 22MB 属 clutter，只留最近几个 |
+
+口径要点：
+
+- **Token Plan 组的 spend 是按模型公开价折算的名义值，不是账单**：3 天 $27.95 里 ~$26 是 token-plan 组折算出来的，真实现金只有按量组那几笔 —— 报金额先声明口径。
+- **`/health` 会做 live 检查**（实测 >60s 超时）；看 `docker inspect .State.Health`，别把 curl /health 当快检。
+- 已耗尽第一层的 429 被 `cooldown_time` 吸收：实测 `cheap` 0.44s vs 直连 mintgreen 0.45s，**不必为「消除 429」改链**；要彻底消掉可临时 block 旧 TP 到额度重置。
+- **429 会随配额窗口自愈，402 不会。** `Your token-plan 1-month quota has been exhausted … will reset at <date>` 是周期额度，到点自动回来；`402 prepayment credits are depleted`（AI Studio 之类预付费）只能充值——等时间过去它还在。用户说「先不处理、靠 fallback」时，把两类分开写清楚：429 那几条维持现状即可，402 那条必须说明它不会自愈（靠链挡住 ≠ 恢复）。
+- **整体体检的建议要能分档执行**：把每条建议对应到「可热改 / 需重启 / 只清理」之一，并指出它是「正在让请求失败」还是「卫生/钱」的问题，让用户逐条点。
 
 ### 5. Report
 

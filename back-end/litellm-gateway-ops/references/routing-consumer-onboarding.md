@@ -65,3 +65,23 @@ exercise each entry mode the user will actually use — one-shot and interactive
 credentials through different paths, and a harness may disable its interactive credential store in
 one-shot mode and fall back to launch environment, working directory, then its own home env file.
 Check which of those the mode reads before concluding a credential is missing.
+
+## Nginx subpaths: give every channel a `models` path and guard admin paths
+
+When a harness is handed `https://<litellm-host>/<chan>/...` (no `/litellm/` prefix) as its base
+URL, the vhost needs the same channel block at the short path too — not only `/litellm/<chan>/`.
+An injected-key prefix location forwards `/models` to LiteLLM's `/models` only by luck; add an
+explicit regex location so listings work for every channel.
+
+- Share one include (`conf.d/sites/litellm-guard.conf`) between the vhosts, with:
+  - `location ~ ^/(?:litellm/)?(?:hermes|dsh|temp|...)/(?:v1/)?models$` → inject the channel key,
+    `rewrite ^ /v1/models break;` then `proxy_pass http://litellm:4000;`
+    (a regex location cannot carry a URI in `proxy_pass` — rewrite instead),
+  - `location ~ ^/(?:litellm/[^/]+|<chan>|...)/(keys?|users?|teams?|credentials?|config|global|cache|budgets?|models?|model_group_alias|audit|spends?)(/|$|_)` → `return 403`.
+- Plural matters: `/credentials` is not matched by `credential`; use `credentials?`, `keys?`, `users?`.
+- When generating that regex through a shell heredoc, `$` gets escaped into `\$` and the end-anchor
+  becomes a literal `$`; verify with `nginx -t` plus a real request, or build it in Python with `chr(36)`.
+- `location /` on the vhost passes through with the client's own key; the longer prefix location
+  (`/hermes/`) wins for channel routes and injects the key.
+- Test matrix, for both hosts: `/models`, `/v1/models`, `/{chan}/models`, `/{chan}/v1/models`,
+  `/litellm/{chan}/models` → 200; `/{chan}/key/list`, `/{chan}/model/info` → 403; a chat POST → 200.

@@ -109,6 +109,23 @@ router_settings:
 
 **别忘了调用方**：网关认得 `cheap` 不等于调用方认得。Hermes 之类的调用方有自己的模型白名单，别名必须也登记进去，否则调用方拒绝这个模型名。
 
+### 别名是「相加」不是「替换」：收掉重复组还要删原 deployment
+
+`model_group_alias` 把目标组的 deployments **追加**到同名组上，不是替换。所以「把 `deepseek-v4-flash` 收成 `cheap` 的别名」只做一半的话，`/model/info` 里该组会列出两条 deployment：自己原来那条 + `cheap` 那条（同一个 UUID 在两个组名下出现）。要真正收掉，还要删掉原组自己那条：
+
+```bash
+POST /model/delete {"id": "<原组自己的 model_info.id>"}
+```
+
+正确顺序：
+
+1. 在 config.yaml 的 `router_settings.model_group_alias` 里加 `<旧组名>: <目标组名>`
+2. 同步进容器（`docker exec -i ... cat > /app/config.yaml` + `chown`），轮询等热加载（约 10–45 秒）；判定生效的方法：`/model/info` 里该组已出现目标组的 UUID
+3. 再 `POST /model/delete {"id": "<原组自己的 id>"}`
+4. 验证：`/model/info` 里 `cheap` / `cheep` / `deepseek-v4-flash` 三条指向**同一个** UUID
+
+先删原 deployment 再等 alias 生效会有空窗（请求 400 / 无 deployment），所以顺序不能反。别名**不改 fallback 查找键** —— 别名条目仍要在 `router_settings.fallbacks` 里各写一条。
+
 ## 隔离实验：不动生产配置就验证链的语义
 
 **请求体里的 `fallbacks` 会「替换」路由器的链**（不是追加）：

@@ -1,1 +1,5 @@
 # 不成熟技能 — 不包括在 mcp.skills 仓库中
+
+# Python 字节码缓存
+__pycache__/
+*.pyc
