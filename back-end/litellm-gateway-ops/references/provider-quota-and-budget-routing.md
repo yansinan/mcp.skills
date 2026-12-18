@@ -107,7 +107,7 @@ StepFun 的 chat 套餐配额与生图权限是两件事：配额还有剩余，
 
 **跨机调用**：非 tailnet 主机（没有 tailscale 的 SBC）解析不了 `serverhome.tail2e6efb.ts.net`，要用 LAN 地址 `http://192.168.1.203/litellm/hermes`（`serverhome` 短名在那些机器上也不一定解析）。
 
-### 无前缀公共路径与统一 quota 快照（2026-12-17）
+### 无前缀公共路径与统一 quota 快照（2026-12-18）
 
 `litellm.tail2e6efb.ts.net` 的根路径也提供同一组接口，不依赖 `/litellm/hermes` 前缀，tailnet 内无需 API key：
 
@@ -117,34 +117,35 @@ GET  https://litellm.tail2e6efb.ts.net/quota/minimax
 GET  https://litellm.tail2e6efb.ts.net/quota/stepfun
 POST https://litellm.tail2e6efb.ts.net/quota/qwen
 GET  https://litellm.tail2e6efb.ts.net/spend/gemini
-GET  https://litellm.tail2e6efb.ts.net/quota/all      # 别名：/quota
+GET  https://litellm.tail2e6efb.ts.net/quota          # 归一化聚合（主入口）
 ```
 
-`/quota/all` 一次返回所有 provider 的原始响应，适合给 Hermes 状态栏、脚本、其他端口的服务用：
+统一聚合由独立仓库 [`ai-balance-service`](https://github.com/yansinan/ai-balance-service) 提供；插件/其他应用只消费 `/quota`：
 
 ```bash
-curl -s https://litellm.tail2e6efb.ts.net/quota/all
+curl -s https://litellm.tail2e6efb.ts.net/quota
 ```
 
 ```json
 {
-  "fetchedAt": "2026-12-18T00:00:00+00:00",
-  "ok": true,
+  "schema": "ai-balance/v1",
+  "generatedAt": "2026-12-18T00:00:00.000Z",
   "providers": {
-    "deepseek": { "ok": true, "status": 200, "body": { "balance_infos": [] } },
-    "minimax":  { "ok": true, "status": 200, "body": { "model_remains": [] } },
-    "stepfun":  { "ok": true, "status": 200, "body": { "quota": {} } },
-    "qwen":     { "ok": true, "status": 200, "body": { "data": {} } },
-    "gemini":   { "ok": true, "status": 200, "body": { "remaining": 0 } }
+    "deepseek": { "status": "ok", "kind": "balance", "wallets": [] },
+    "minimax":  { "status": "ok", "kind": "token-plan", "models": [] },
+    "stepfun":  { "status": "ok", "kind": "subscription", "remainingPercent": 0 },
+    "qwen":     { "status": "ok", "kind": "token-plan", "windows": [] },
+    "gemini":   { "status": "unavailable", "reason": "litellm:http-404" }
   }
 }
 ```
 
-- `providers.<name>.body` 是 provider 原始响应；成功为 `{ok, status, body}`，失败为 `{ok:false, status, error}`（某一家失败不影响其他家）。
-- 需要归一化字段（剩余百分比、重置时间、Mintgreen 回退等）时复用 `dsh-balance`（`~/workspace/dsh-balance`）的解析/回退逻辑，不要在调用方重写。
-- 聚合路由由 `~/workspace/liteLLM.docker/quota_all.py` 在 LiteLLM 启动时挂载（和 `/spend/gemini` 同一机制）；确保 compose 已挂载 `/app/quota_all.py` 与 `/app/gemini_spend.py`，并且要**重建容器**（`docker compose up -d`）才应用新增文件挂载；`docker restart` 不够。重建后 `/quota/all` 与 `/spend/gemini` 才会出现。
-- serverhome 的 nginx 对这些路径做 60 秒共享 `proxy_cache`（`X-Balance-Cache: HIT|MISS`）；`/litellm/hermes/...` 与无前缀路径共用缓存键，多个 DSH 主机每分钟也只会回源每家 provider 一次。配置片段：`~/workspace/dockers/nginx.docker/conf.d/sites/{balance-cache,quota-root}.conf`，在 `11-tailscale-site.conf` 与 `13-litellm-site.conf` include；改后 `docker exec nginx nginx -t && docker exec nginx nginx -s reload`。
-- 局域网/非 tailnet 主机把域名换成 `http://192.168.1.203` 即可（11 号站点同样 include 了 `quota-root.conf`）。
+- **凭据边界**：推理 API key 只在 LiteLLM；Qwen 控制台 Cookie 留在 Balance 侧的 Qwen bridge（LiteLLM `/quota/qwen` 的后端）。`ai-balance-service` 不持有任何 provider key/cookie，只调用 `https://litellm.tail2e6efb.ts.net` 的各家原始路由。
+- **链路**：`/quota` 外部 nginx 优先转 LiteLLM `/quota` pass-through（target `http://serverhome.tail2e6efb.ts.net:8081/_ai-balance/quota`，走 tailnet，不用容器网络）；LiteLLM 未加载 `/quota`（404）或不可用时，外部 nginx 回退到 `http://127.0.0.1:8081/_ai-balance/quota`。
+- **内部 nginx 池（8081）**：`conf.d/14-ai-balance-internal.conf`；缓存 60s、`?refresh=1` 穿透；upstream 主 `100.66.66.79:4120`（pi0wh），备 `100.66.66.249:4120`（x1tablet）；响应头 `X-Balance-Cache` / `X-Balance-Upstream`。宿主发布 `8081:8081`。
+- 外部配置：`conf.d/sites/quota-root.conf`；provider 原始路径继续由 nginx 缓存（60s）直接转 LiteLLM；`/quota/all` raw 聚合接口已移除，不再使用 `quota_all.py`。
+- LiteLLM 侧 `/quota` pass-through 位于 `~/workspace/liteLLM.docker/config.yaml` 的 `pass_through_endpoints`；要等 LiteLLM 重建（`docker compose up -d`）才生效，期间由外部 fallback 保证可用。
+- 插件（`dsh-balance` v2）Host 只代理 `/quota`，Client 兼容 `providers` 信封；`refresh=1` 会穿透到 provider 原始路由。
 
 ### 复用 dsh-balance，不要重写解析与回退逻辑
 
@@ -159,6 +160,36 @@ curl -s https://litellm.tail2e6efb.ts.net/quota/all
 
 要点：dsh-balance 的 Qwen cookie 按 `$HOME/.dsh/qwen-console-cookie`、`$HOME/.dsh/qwen-console-cookie-mintgreen` 读取（`os.homedir()` 受 `HOME` 环境变量影响）——容器里要显式设 `HOME` 并把这两个文件挂到该 `$HOME/.dsh/` 下；凭据文件用 `chmod 600`；挂载不存在的 cookie 文件时 Docker 会建目录（读取会被 catch 视为缺失，但最好先 `touch` 占位）。
 
+## qwen-quota-bridge 的宿主、兜底与迁机
+
+`dsh-balance/gateway/qwen-quota-bridge.py` 是标准库 Python 的 `ThreadingHTTPServer`，
+契约：`GET /healthz` → `{ok, cookie, backup, cli}`；`GET /quota/qwen/sectoken`；
+`POST /quota/qwen`（body 随意，form/json 都收）。它是 LiteLLM `config.yaml` 中
+`/quota/qwen` / `/quota/qwen/sectoken` pass-through 的 target（`http://<bridge-host>:4101/...`）。
+
+- **兜底顺序**：主 cookie → 若主账号 remaining 为 0 或不可读，再试 Mintgreen 备用 cookie →
+  最后 `bl usage token-plan --output json`（`QWEN_BRIDGE_BL_BIN`）。响应里的 `qwen_account`
+  (`key0` / `mintgreen`) 告诉你实际是哪路服务；正常工作时主账号额度耗尽会看到 `mintgreen`，
+  这不是错误。`cli:false` 表示 bl 兜底不可用。
+- **bl CLI 兜底的两个现实问题**：① `bl` 的 Linux 二进制是 x86-64 ELF，ARMv6 上跑不了；
+  npm 版 `bailian-cli` 能在 ARMv6 Node 20 上装和跑（`bl 2.25.0`，用 npmmirror registry），
+  但 python:alpine 容器里没有 node，容器内仍 `cli:false`；真要用需宿主运行或给容器加 node。
+  ② **bl 的 console session 会独立过期**：`bl usage token-plan --output json` 报
+  `Console session is not logged in or has expired` 时兜底在所有主机都失效（实测 x1 也过期），
+  需重新 `bl auth login --oauth --config token-plan`。判断兜底是否真的可用要实测这条命令，
+  不要因为 `cli` 二进制在就当成有兜底。
+- **迁机/旁路验证**：把 bridge 目录（`qwen-quota-bridge.py` + compose）放到新主机，
+  用原生 arm/v6 镜像 `python:3.13-alpine`（arm/v6，42MB）只读挂载脚本和两份 cookie，
+  compose 端口只绑新主机 tailnet IP，`restart: unless-stopped`，healthcheck 用 busybox `wget`
+  （ARMv6 上 `python -c import urllib.request` 要 ~12s 会超时），加 json-file 日志限额。
+  旧主机保持生产不动；用第三台主机比较两边的 `POST /quota/qwen` JSON 语义相等
+  （`qwen_account` 与 `data.DataV2.data.data.per*` 字段），并对比延迟（x1 0.5s vs Pi 2.6s）。
+  绑 tailscale IP 的容器开机顺序需 systemd `ExecStartPre` 等 `tailscale0` 地址就绪，详见
+  `cross-host-service-deploy` 的 `references/armv6-pi-container-parity.md`。
+- **切流**：改 `~/workspace/liteLLM.docker/config.yaml` 中 `/quota/qwen` 与
+  `/quota/qwen/sectoken` 两处 pass-through target 到新 `http://<new-tailnet-ip>:4101/...`，
+  然后重启 litellm；或者通过 nginx 先引流。serverhome 默认只读，需用户批准。
+
 ## 余额守护的推荐结构
 
 1. 每 5 分钟查询 `/quota/minimax`、`/quota/stepfun`。
@@ -171,6 +202,30 @@ curl -s https://litellm.tail2e6efb.ts.net/quota/all
 ## Google
 
 Google 没有 MiniMax 式 API Token Plan；Gemini API 只有 free / paid tier，Google AI Plus/Pro/Ultra 是 Gemini App 订阅，不是 API token 配额。模型清单、Tier 1 的 `$10 / 滚动 10 分钟` spend limit、文本/图片价格见 `google-gemini-model-catalog-and-pricing.md`。
+
+## 余额还有却 402：provider 平台的「project 月度消费上限」
+
+402 文案若写 `Project <uuid> has reached its monthly spending limit (¥40.00) … update the limit in your project settings`，**先别当成余额不足**：
+
+1. 查余额：`curl -s http://127.0.0.1:4000/balance/deepseek`（pass-through，见上表）→ `balance_infos[0].total_balance` 仍 >0（实测 ¥9.90 仍 402）。
+2. 这是 DeepSeek 平台按 **project**（即那个 API key 所属 project）设的月度消费封顶，和 LiteLLM 的 budget 配置、和账户余额都是两套机制；只能在 `platform.deepseek.com/projects` 提高/取消（console 操作，月初重置前不会自动恢复）。
+3. 「钱花哪了」要用 SpendLogs 归因 —— 注意 **`spend` 列可能是 0**（该 model 没配价），要同时看次数和 `prompt_tokens`：
+
+```sql
+-- 哪天烧的（按上游 model 串分桶，别用 model_group）
+select "startTime"::date d, count(*) n, sum(prompt_tokens) pt, sum(completion_tokens) ct
+from "LiteLLM_SpendLogs"
+where "startTime" >= date_trunc('month', now()) and model='openai/deepseek-flash'
+group by 1 order by 1;
+
+-- 谁烧的（同一把 key 后常挂多个调用方，user_agent 才能点名）
+select metadata->>'user_agent' ua, count(*) n, sum(prompt_tokens) pt, max(prompt_tokens) maxpt
+from "LiteLLM_SpendLogs"
+where "startTime"::date='YYYY-MM-DD' and model='openai/deepseek-flash'
+group by 1 order by 2 desc limit 5;
+```
+
+实测形状：单日 759 次 / 3.24 亿 prompt tokens / 单次最高 74.7 万 token，`user_agent` 直指 `deepseek-harness/<ver> dsh-profile/web|desktop` —— 大上下文 harness 一天把整月额度打满。判据：**一天占全月 99% 的用量 = 某个大上下文调用方跑过**，不是日常流量的线性增长；套餐/余额类结论要按「日 + user_agent」两层拆开后才说。
 
 ## 相关陷阱
 
