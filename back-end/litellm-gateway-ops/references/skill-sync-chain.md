@@ -46,7 +46,7 @@ done
 cd <那份 checkout> && git fetch origin && git merge --ff-only origin/main
 ```
 
-`#2` 常常落后几十个提交（它只在要改 `mcp-server.py` 时才被碰），别被这个数字吓到；它不影响线上，#3 才是线上真相。
+`#2` 常常落后几十个提交（它只在要改 `mcp-server.py` 时才被碰），别被这个数字吓到；它不影响线上，#3/#4 才是线上真相。
 
 ### 「对齐到仓库状态」不等于把文件全 checkout 回来
 
@@ -106,7 +106,7 @@ curl -s -X POST http://serverhome:4000/mcpChores/mcp \
 | mcpCode | `mcpCode/mcp-server.py`（仓库 `code.mcp`） | `~/workspace/code.mcp` |
 
 mcpSway 额外保留旧参数 `ref`（等价 file）与 `list_refs`（正文 + 两段清单）以兼容旧调用。
-三个服务改完都只需 push + serverhome 各自 `git pull`，不用重启 LiteLLM。
+三个服务改完都只需 push + 各服务端 checkout `git pull`（其中 mcpChores 是 helix + serverhome 两台），不用重启 LiteLLM。
 
 ## 同步步骤
 
@@ -139,12 +139,17 @@ git push origin main
 
 只有「纯内容编辑」的提交可以顺带推；含 `D` 的必须逐个确认是本次要删的旧技能，否则 `git revert` 掉它再推。
 
-### 3. serverhome 拉取子模块
+### 3. 两端拉取（Helix + Server Home，publish.sh 已并行代劳）
 
 ```bash
-ssh serverhome 'cd ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills \
-  && git fetch origin && git checkout main && git pull --ff-only origin main'
+# 两台都要（顺序无所谓，可并行）：
+for h in dr@100.66.66.102 dr@100.66.66.203; do
+  ssh $h 'cd ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills \
+    && git fetch origin && git pull --ff-only origin main'
+done
 ```
+
+`~/Scripts/mcp-skills-publish` 会 push 后并行做这一步并校验 HEAD==本地。
 
 **不要**在 `hermes-chores.mcp` 层跑 `git submodule update --remote` —— 那会移动父仓库的指向，而父仓库不是这次要改的东西。直接在 skills/ 里 pull 更简单可控。
 
@@ -247,5 +252,5 @@ ssh serverhome 'cd ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp \
 
 ## 子模块落后是常态
 
-serverhome 的 skills/ 不会自动更新，只有人手动 pull —— 所以 LiteLLM 看到的技能可能比仓库旧很多。
-查法见上面「三份检出，别只对齐一份」。
+helix / serverhome 的 skills/ 都不会自动更新，只有人手动 pull —— 所以 LiteLLM 看到的技能可能比仓库旧很多。
+查法见上面「四份检出，别只对齐一份」。
