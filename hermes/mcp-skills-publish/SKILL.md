@@ -22,10 +22,29 @@ github.com:yansinan/mcp.skills.git
 LiteLLM → mcpChores MCP → 每次 tools/list 重新扫描目录，无需重启
 ```
 
+## 服务端的 Hermes 也读同一份（`local_share` 软链）
+
+helix / serverhome 的 `~/.hermes/skills/local_share` 是指向各自 `~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills` 的**符号链接**（与 MCP 容器 bind-mount 的目录是同一份）。所以并行 pull 一次，两台的 Hermes 技能和 LiteLLM MCP 工具同时更新；不要另建独立 clone 或第二套同步。软链必须指向本机路径，不能指向另一台。
+
+- Hermes 加载器 `agent/skill_utils.py:iter_skill_index_files` 用 `os.walk(..., followlinks=True)`（带软链环检测），**会**遍历软链目录；`tools/skills_sync.py:_iter_skill_mds` 用 `root.rglob("SKILL.md")`，**不**下钻软链的分类目录——判断「Hermes 是否发现」只能用前者，不要用 rglob 数。
+- 验收用 Hermes 自己的 venv python（三台都是 `~/.hermes/hermes-agent/venv/bin/python`；`serverhome` 可能没有 `.venv`）：
+
+```python
+import sys; from pathlib import Path
+sys.path.insert(0, str(Path.home() / ".hermes/hermes-agent"))
+from agent.skill_utils import iter_skill_index_files
+paths = list(iter_skill_index_files(Path.home() / ".hermes/skills", "SKILL.md"))
+print(len(paths), sum("local_share" in p.parts for p in paths))
+```
+
+- curator 风险：两台 `curator.enabled: true`；若它把软链目录里的技能挪进 `~/.hermes/skills/.archive`，会弄脏 git 检出并减少 MCP 工具（x1tablet 已发生 26 个）。工作树出现 `D` 先查 `.archive` 里有没有同名目录。
+
 ## 用法
 
 ```bash
-S=~/Scripts/mcp-skills-publish     # 指向技能内 scripts/publish.sh 的软链
+# 真身在技能里（随 local_share/MCP 共享），用技能相对路径或绝对路径都行
+S=~/.hermes/skills/local_share/hermes/mcp-skills-publish/scripts/publish.sh
+# x1tablet 上的 ~/Scripts/mcp-skills-publish 只是它的软链，方便手敲；别的主机不需要这个软链
 
 $S --check                      # 只校验，不改任何东西
 $S --list                       # 列出仓库已登记技能

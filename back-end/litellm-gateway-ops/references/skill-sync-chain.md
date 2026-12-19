@@ -25,8 +25,18 @@ LiteLLM 容器: /mcps/hermes-chores.mcp/skills/  → mcpChores 工具列表
 |---|---|---|---|
 | 1 | X1 `~/.hermes/skills/local_share` | Hermes 原生技能 | Hermes 自己的 skill 加载器 |
 | 2 | X1 `~/workspace/hermes-chores.mcp/skills` | MCP 源码开发副本 | 本地调试 `mcp-server.py` |
-| 3 | helix `~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills` | **线上 mcpChores（主）** | helix LiteLLM 容器里的 stdio 子进程 |
-| 4 | serverhome `~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills` | **线上 mcpChores（备）** | serverhome LiteLLM 容器里的 stdio 子进程 |
+| 3 | helix `~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills` | **线上 mcpChores（主）** + helix Hermes 的 `local_share`（软链） | helix LiteLLM 容器里的 stdio 子进程；helix Hermes 加载器经 `~/.hermes/skills/local_share` 软链 |
+| 4 | serverhome `~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills` | **线上 mcpChores（备）** + serverhome Hermes 的 `local_share`（软链） | serverhome LiteLLM 容器里的 stdio 子进程；serverhome Hermes 加载器经 `~/.hermes/skills/local_share` 软链 |
+
+helix / serverhome 的 `~/.hermes/skills/local_share` **是指向各自 `mcps/hermes-chores.mcp/skills` 的符号链接**，不是独立 clone：并行 pull 一次，Hermes 技能与 MCP 工具同时更新，两台不再有第二份要同步的检出。软链必须指向本机路径。Hermes 加载器 `agent/skill_utils.py:iter_skill_index_files` 用 `os.walk(..., followlinks=True)`（带环检测），会遍历软链目录；而 `tools/skills_sync.py:_iter_skill_mds` 的 `root.rglob("SKILL.md")` **不会**下钻软链的分类目录——判断「Hermes 是否发现」只能用前者，别用 rglob 数。验证用 Hermes 自己的 venv python（三台都是 `~/.hermes/hermes-agent/venv/bin/python`；`serverhome` 可能没有 `.venv`）：
+
+```python
+import sys; from pathlib import Path
+sys.path.insert(0, str(Path.home() / ".hermes/hermes-agent"))
+from agent.skill_utils import iter_skill_index_files
+paths = list(iter_skill_index_files(Path.home()/".hermes/skills", "SKILL.md"))
+print(len(paths), sum("local_share" in p.parts for p in paths))
+```
 
 查几份各自落后多少（`HEAD..origin/main` 都应为 0）：
 
@@ -40,7 +50,7 @@ for h in dr@100.66.66.102 dr@100.66.66.203; do
 done
 ```
 
-发布走 `publish.sh`（`~/Scripts/mcp-skills-publish`），它 push 后**并行** 拉 serverhome + helix 两台，并逐台校验；`--check` 也是并行查两台 + 比对 HEAD。手工对齐一律 fast-forward，**不要** `git checkout .`、`--force`、`submodule update --remote`：
+发布走技能内 `scripts/publish.sh`（x1tablet 上 `~/Scripts/mcp-skills-publish` 只是它的软链；别的主机用 `~/.hermes/skills/local_share/hermes/mcp-skills-publish/scripts/publish.sh`），它 push 后**并行** 拉 serverhome + helix 两台，并逐台校验；`--check` 也是并行查两台 + 比对 HEAD。手工对齐一律 fast-forward，**不要** `git checkout .`、`--force`、`submodule update --remote`：
 
 ```bash
 cd <那份 checkout> && git fetch origin && git merge --ff-only origin/main
@@ -149,7 +159,7 @@ for h in dr@100.66.66.102 dr@100.66.66.203; do
 done
 ```
 
-`~/Scripts/mcp-skills-publish` 会 push 后并行做这一步并校验 HEAD==本地。
+技能内 `scripts/publish.sh` 会 push 后并行做这一步并校验 HEAD==本地。
 
 **不要**在 `hermes-chores.mcp` 层跑 `git submodule update --remote` —— 那会移动父仓库的指向，而父仓库不是这次要改的东西。直接在 skills/ 里 pull 更简单可控。
 

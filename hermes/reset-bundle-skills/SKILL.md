@@ -121,6 +121,20 @@ hermes skills list 2>&1 | wc -l               # 约 100 行（bundled + local + 
 >
 > ⚠️ 日志写 `/home/dr/.hermes/logs/`，**不要写 /tmp**（x1tablet 的 /tmp 是 8G tmpfs，可能写满）。
 
+### 3.5 cron `script` 入口（每日技能维护）
+
+定时任务用 `script` 字段时，逻辑本体是技能内的 `scripts/reset_bundled_daily.sh`（跑上面的 `reset_bundled_skills.py --restore`，并输出 `RESET_RC` / `DONE_LINE` / `OK_NAMES` / `FAIL_COUNT` 摘要，stdout 自动注入 agent 上下文）。
+
+Hermes cron 只允许 `script` 填 `$HERMES_HOME/scripts/` 下的**相对文件名**，所以每台主机只放一个两行 shim：
+
+```bash
+# ~/.hermes/scripts/reset-bundled-daily.sh（chmod +x）
+#!/usr/bin/env bash
+exec "$HOME/.hermes/skills/local_share/hermes/reset-bundle-skills/scripts/reset_bundled_daily.sh" "$@"
+```
+
+改逻辑只改技能里的脚本并发布（`mcp-skills-publish`），不要改各主机的 shim。脚本自己探测 `venv/bin/python` 或 `.venv/bin/python`，日志写到 `~/.hermes/logs/reset-bundle-YYYYMMDD.log`。
+
 ### 4. （可选）重建 manifest 基线
 
 如果只想清除 manifest 的变更标记而不删除本地副本：
