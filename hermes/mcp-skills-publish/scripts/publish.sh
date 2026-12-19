@@ -22,6 +22,9 @@ REPO="${SKILLS_REPO:-$HOME/.hermes/skills/local_share}"
 SKILLS_ROOT="${SKILLS_ROOT:-$HOME/.hermes/skills}"
 REMOTE_HOST="${SKILLS_REMOTE_HOST:-dr@100.66.66.203}"
 REMOTE_REPO="${SKILLS_REMOTE_REPO:-/home/dr/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills}"
+# 主 LiteLLM 已迁到 helix（2026-12-18），nginx /hermes/ 主要路由到 helix，mcpChores 读的是 helix 那份 checkout
+REMOTE_HOST2="${SKILLS_REMOTE_HOST2:-dr@100.66.66.102}"
+REMOTE_REPO2="${SKILLS_REMOTE_REPO2:-/home/dr/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills}"
 BRANCH="${SKILLS_BRANCH:-main}"
 
 die()  { printf '错误: %s\n' "$*" >&2; exit 1; }
@@ -140,6 +143,10 @@ git -C "$REPO" push origin "$BRANCH" 2>&1 | sed 's/^/  /'
 step "同步到 serverhome"
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$REMOTE_HOST" \
   "git -C '$REMOTE_REPO' pull --ff-only origin $BRANCH" 2>&1 | sed 's/^/  /'
+
+step "同步到 helix（主 LiteLLM 的 mcpChores 读这份）"
+ssh -o BatchMode=yes -o ConnectTimeout=10 "$REMOTE_HOST2" \
+  "git -C '$REMOTE_REPO2' pull --ff-only origin $BRANCH" 2>&1 | sed 's/^/  /'
 
 step "校验"
 verify_remote || die "远端校验失败"
