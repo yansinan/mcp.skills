@@ -1,4 +1,4 @@
-# X1 → serverhome → LiteLLM 技能同步链
+# X1 → GitHub → Helix + Server Home → LiteLLM 技能同步链
 
 改技能不是改本地文件就完事。这条链有三段，断任何一段 LiteLLM 里的 MCP 工具都看不到更新。
 
@@ -6,37 +6,41 @@
 
 ```
 X1: ~/.hermes/skills/local_share/          ← git@github.com:yansinan/mcp.skills.git
-       ↓ git push
+       ↓  publish.sh（按路径 add/commit）+ git push
 GitHub: yansinan/mcp.skills
-       ↓ git pull（作为 submodule）
-serverhome: ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills/
+       ↓  publish.sh 并行 `git pull --ff-only`（两台同时，各自校验 HEAD==本地）
+├─ helix:      ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills/   （主 LiteLLM，nginx /hermes/ 主路由）
+└─ serverhome: ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills/   （备 LiteLLM）
        ↓ 容器内 bind mount 到 /mcps，mcp-server.py 递归扫描 skills/ 下含 SKILL.md 的目录
 LiteLLM 容器: /mcps/hermes-chores.mcp/skills/  → mcpChores 工具列表
 ```
 
-关键：`hermes-chores.mcp` 仓库里 `.gitmodules` 声明了 `path = skills` → 同一个 mcp.skills 仓库。所以 X1 的 local_share 和 serverhome 的 skills/ 是**同一个仓库的 clone**（实际不止两份，见下）。
+关键：`hermes-chores.mcp` 仓库里 `.gitmodules` 声明了 `path = skills` → 同一个 mcp.skills 仓库。所以 X1 的 local_share 和两处 server 的 skills/ 是**同一个仓库的 clone**（实际不止三份，见下）。
 
-### 三份检出，别只对齐一份
+### 四份检出，别只对齐一份
 
-同一个仓库在这套环境里有 **三个 clone**，各自独立漂移。只对齐一份，会出现「Hermes 看到的」和「MCP 提供的」不一致：
+同一个仓库在这套环境里有 **四个 clone**，各自独立漂移。只对齐一份，会出现「Hermes 看到的」和「MCP 提供的」不一致：
 
 | # | 路径 | 角色 | 谁在读 |
 |---|---|---|---|
 | 1 | X1 `~/.hermes/skills/local_share` | Hermes 原生技能 | Hermes 自己的 skill 加载器 |
 | 2 | X1 `~/workspace/hermes-chores.mcp/skills` | MCP 源码开发副本 | 本地调试 `mcp-server.py` |
-| 3 | serverhome `~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills` | **线上 mcpChores** | LiteLLM 容器里的 stdio 子进程 |
+| 3 | helix `~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills` | **线上 mcpChores（主）** | helix LiteLLM 容器里的 stdio 子进程 |
+| 4 | serverhome `~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills` | **线上 mcpChores（备）** | serverhome LiteLLM 容器里的 stdio 子进程 |
 
-查三份各自落后多少（`HEAD..origin/main` 都应为 0）：
+查几份各自落后多少（`HEAD..origin/main` 都应为 0）：
 
 ```bash
 for d in ~/.hermes/skills/local_share ~/workspace/hermes-chores.mcp/skills; do
   echo "$(git -C $d rev-list --count HEAD..origin/main)\t$d"
 done
-ssh serverhome 'git -C ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills \
-  fetch -q origin && git rev-list --count HEAD..origin/main'
+for h in dr@100.66.66.102 dr@100.66.66.203; do
+  ssh $h 'git -C ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills \
+    fetch -q origin && git rev-list --count HEAD..origin/main'
+done
 ```
 
-对齐一律 fast-forward，**不要** `git checkout .`、`--force`、`submodule update --remote`：
+发布走 `publish.sh`（`~/Scripts/mcp-skills-publish`），它 push 后**并行** 拉 serverhome + helix 两台，并逐台校验；`--check` 也是并行查两台 + 比对 HEAD。手工对齐一律 fast-forward，**不要** `git checkout .`、`--force`、`submodule update --remote`：
 
 ```bash
 cd <那份 checkout> && git fetch origin && git merge --ff-only origin/main

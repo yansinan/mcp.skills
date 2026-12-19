@@ -15,8 +15,9 @@ serverhome 上跑着多个 MCP（`mcpChores` / `mcpSway` / `mcpCode` / `deepseek
 ~/.hermes/skills/local_share/           git 仓库 = hermes-chores.mcp 的 submodule
         ↓  git push origin main
 github.com:yansinan/mcp.skills.git
-        ↓  git pull --ff-only
-serverhome:~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills
+        ↓  publish.sh 并行 pull --ff-only（两台同时，各自校验 HEAD==本地 + 工作树干净）
+├─ helix:      ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills   （主 LiteLLM，nginx /hermes/ 主要路由）
+└─ serverhome: ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills   （备 LiteLLM）
         ↓  容器内 bind-mount 为 /mcps/hermes-chores.mcp/skills
 LiteLLM → mcpChores MCP → 每次 tools/list 重新扫描目录，无需重启
 ```
@@ -126,8 +127,8 @@ ssh dr@100.66.66.203 'cd /home/dr/workspace/liteLLM.docker/mcps/hermes-chores.mc
 **4. 一次 push 会顺带送出早前会话遗留的未推送提交。**
 脚本只 add 你点名的路径，但 `git push` 推的是整条分支。本机一旦积压了未推送的提交，这次「发布一个技能」就会把它们一起送上远端——表现是远端 pull 出来的 diff 比预期大得多，而 `--check` 的 hash 比对完全正常。push 前先看 `git log --oneline origin/main..HEAD` 确认范围，并在回报里说明实际发布了几个提交；否则用户会以为只有自己点的那一个。
 
-**5. 改了本地检出，线上可能一点没变；而且服务端现在有两份 checkout。**
-同一个技能常在两处有副本：profile 里的工作副本、以及某个 MCP 仓库里的检出；服务端还有自己的 checkout。本地字节数变大、`git status` 干净、push 成功——都不代表 MCP 返回的是新版本。**主 LiteLLM 已迁到 helix（2026-12-18），nginx `/hermes/` 主路由到 helix，mcpChores 实际读的是 helix 那份检出（`dr@100.66.66.102:~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills`），不是 serverhome。** 只 pull serverhome 会出现「推送成功但线上还是旧内容」（实测：serverhome 38e0970 / helix 2ea77d2）。`scripts/publish.sh` 已改成推送后同时 pull 两台（`REMOTE_HOST2`）；手工发布时两台都要 `git pull --ff-only origin main` 并用 `git log --oneline -1` 对比 commit。唯一判据仍是调用那个技能工具看返回内容。相应地，**也不要因为「MCP 大概缓存了」就去重启 LiteLLM**：先 grep 服务端有没有缓存（上节），没有缓存证据的重启是全机群的无效动作。
+**5. 改了本地检出，线上可能一点没变；而且服务端有两份 checkout。**
+同一个技能常在两处有副本：profile 里的工作副本、以及某个 MCP 仓库里的检出；服务端还有自己的 checkout。本地字节数变大、`git status` 干净、push 成功——都不代表 MCP 返回的是新版本。**主 LiteLLM 已迁到 helix（2026-12-18），nginx `/hermes/` 主路由到 helix，mcpChores 实际读的是 helix 那份检出（`dr@100.66.66.102:~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills`），不是 serverhome。** 只 pull serverhome 会出现「推送成功但线上还是旧内容」（实测：serverhome 38e0970 / helix 2ea77d2）。`scripts/publish.sh` 已改成推送后**并行** pull 两台（后台 ssh + `wait`，两台各自校验 HEAD==本地、工作树 == HEAD 登记数、工作树干净；单台失败不阻断另一台、最后汇总非零退出）。目标列表默认 `dr@100.66.66.203|…` + `dr@100.66.66.102|…`，可用 `SKILLS_REMOTE_TARGETS="host|repo;host|repo"` 覆盖。手工发布时两台都要 `git pull --ff-only origin main` 并用 `git log --oneline -1` 对比 commit。唯一判据仍是调用那个技能工具看返回内容。相应地，**也不要因为「MCP 大概缓存了」就去重启 LiteLLM**：先 grep 服务端有没有缓存（上节），没有缓存证据的重启是全机群的无效动作。
 
 **6. 103 个「curator 归档」旧技能在本地用 skip-worktree 隐藏了。**
 本地工作树缺 103 个文件（curator 早先挪到 `~/.hermes/skills/.archive/`），但 HEAD 里仍在；而 serverhome 的 mcpChores 检出还停在旧提交、**仍在用它们提供服务**——删除一 commit、push 一同步，那批 MCP 工具就会集体消失。
