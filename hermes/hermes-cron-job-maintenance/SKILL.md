@@ -42,10 +42,10 @@ prompt 里只留「怎么读这段输出、怎么归纳」，别让 agent 自己
 | deliver | 实际结果 |
 |---|---|
 | `inbox` | `delivered` ✅（桌面/Web 收件箱，可回复） |
-| `origin`（origin.platform=`webui`） | `failed: Unknown or unregistered plugin platform: webui` ❌ |
+| `origin`（origin.platform=`webui`） | 时好时坏：agent job 实测 delivered、no_agent job 实测 `failed: Unknown or unregistered plugin platform: webui` ⚠️ |
 | `weixin` | `failed: iLink sendmessage session not ready` ❌ |
 
-- 从 WebUI 会话创建的 job，`origin` 会被记成 `platform=webui`，而 WebUI **不是已注册的投递平台**，所以必然失败。
+- 从 WebUI 会话创建的 job，`origin` 会被记成 `platform=webui`；WebUI 不是稳定注册的投递平台，投递时成时败（同一 gateway 进程里 agent job 连续 delivered，no_agent job 一次 failed）。提醒/汇报类 job 别押在 `origin` 上。
 - 要"汇报到当前会话"就用 `deliver=inbox` + `attach_to_session=true`（可回复），不要用 `origin`。
 
 ## 铁律 2：验收只看落库字段，不看回执自述
@@ -64,6 +64,8 @@ print(d.execute('select status,error from deliveries order by rowid desc limit 5
 
 判定标准：`executions.status='completed'` **且** `delivery_outcome='delivered'` **且** `deliveries.status='delivered'`。
 
+- 跳不回执行表时的两个入口：`hermes cron runs <job_id>` 列执行记录；**输出正文**（尤其 no_agent 脚本的 stdout）在 `~/.hermes/cron/output/<job_id>/<时间戳>.md`（`executions` 表不存输出）。一次性的 `--repeat 1` job 跑完就从 `hermes cron list` 消失，靠这两个地方复核。
+
 ## 审计「某时间窗的 cron 是否产生模型流量」
 
 - `jobs.json` 的 schedule 是配置；`executions.db` 的 `started_at` 才是窗口内执行事实。按窗口查 `executions`，不要只看 `last_run_at`。
@@ -76,7 +78,8 @@ print(d.execute('select status,error from deliveries order by rowid desc limit 5
 - 默认不要 pin，让 job 跟随主 agent 模型（`pinned=false`），少一个漂移源。
 - 报告模型用现成脚本，别写内联 `python -c`（cron prompt 里引号嵌套极易被 shell 吃掉）：
   ```bash
-  python3 /home/dr/Scripts/cron-self-model.py
+  # 本体在技能 scripts/ 下；~/Scripts/cron-self-model.py 是 x1tablet 上的兼容软链
+  python3 ~/.hermes/skills/local_share/hermes/hermes-cron-job-maintenance/scripts/cron-self-model.py
   ```
 
 ## 铁律 4：给 cron prompt 写死时间预算与反发散
