@@ -142,7 +142,16 @@ curl -s https://litellm.tail2e6efb.ts.net/quota
 
 - **凭据边界**：推理 API key 只在 LiteLLM；Qwen 控制台 Cookie 留在 Balance 侧的 Qwen bridge（LiteLLM `/quota/qwen` 的后端）。`ai-balance-service` 不持有任何 provider key/cookie，只调用 `https://litellm.tail2e6efb.ts.net` 的各家原始路由。
 - **链路**：`/quota` 外部 nginx 优先转 LiteLLM `/quota` pass-through（target `http://serverhome.tail2e6efb.ts.net:8081/_ai-balance/quota`，走 tailnet，不用容器网络）；LiteLLM 未加载 `/quota`（404）或不可用时，外部 nginx 回退到 `http://127.0.0.1:8081/_ai-balance/quota`。
-- **内部 nginx 池（8081）**：`conf.d/14-ai-balance-internal.conf`；缓存 60s、`?refresh=1` 穿透；upstream 主 `100.66.66.79:4120`（pi0wh），备 `100.66.66.249:4120`（x1tablet）；响应头 `X-Balance-Cache` / `X-Balance-Upstream`。宿主发布 `8081:8081`。
+- **内部 nginx 池（8081）**：`conf.d/14-ai-balance-internal.conf`；缓存 60s、`?refresh=1` 穿透；upstream 主 `100.66.66.79:4120`（pi0wh），备 `100.66.66.249:4120`（x1tablet，`backup max_fails=2 fail_timeout=30s`）；响应头 `X-Balance-Cache` / `X-Balance-Upstream`。宿主发布 `8081:8081`。
+
+### 判断备用后端（x1）有没有被用到 / 能否下线
+
+`backup` 只在 pi0wh 失败时接管，所以空闲是常态。要计数，在 x1 实例的 `src/server.mjs` 打开访问日志（`BALANCE_ACCESS_LOG=1`）：
+
+- 只记非 `/healthz` 请求（健康检查每分钟一次，不记则空闲容器日志永远只有 1 行启动行，不会增长；json-file 仍 `1m x2`）。
+- 日志行：`ISO-time METHOD path query status from=addr`；检查 `docker logs ai-balance-service 2>&1 | grep -v '^ai-balance-service listening'`，无输出 = 自容器启动以来没收到过真实请求。
+- x1 checkout：`~/workspace/ai-balance-service`（容器挂 `src`）；pi0wh 副本 `/home/dr/ai-balance-service`（无 .git）。x1 的 `.env`：`BALANCE_NODE_IMAGE=node:24-alpine`、`BALANCE_ACCESS_LOG=1`、`LITELLM_BASE_URL=https://litellm.tail2e6efb.ts.net`。
+- **重建坑**：Hermes 终端环境预置 `LITELLM_BASE_URL=http://litellm:4000`，docker compose 的 shell env 优先级高于 `.env`/默认值 → 重建后容器 upstream 指错、`/quota` 全 provider 失败但 HTTP 仍 200。重建用 `env -u LITELLM_BASE_URL docker compose rm -sf && ... create && docker start`，并 `docker inspect ... --format '{{range .Config.Env}}{{println .}}{{end}}'` 核对。另：`rm`/重建会清空容器日志，想保留计数基线就在测完后再重建一次。
 - 外部配置：`conf.d/sites/quota-root.conf`；provider 原始路径继续由 nginx 缓存（60s）直接转 LiteLLM；`/quota/all` raw 聚合接口已移除，不再使用 `quota_all.py`。
 - LiteLLM 侧 `/quota` pass-through 位于 `~/workspace/liteLLM.docker/config.yaml` 的 `pass_through_endpoints`；要等 LiteLLM 重建（`docker compose up -d`）才生效，期间由外部 fallback 保证可用。
 - 插件（`dsh-balance` v2）Host 只代理 `/quota`，Client 兼容 `providers` 信封；`refresh=1` 会穿透到 provider 原始路由。

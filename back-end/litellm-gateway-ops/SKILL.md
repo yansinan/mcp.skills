@@ -22,16 +22,18 @@ metadata:
 | 症状 / 任务 | 去哪 |
 |---|---|
 | 要给 LiteLLM 加 MCP 服务器（StepFun/DeepSeek/MiniMax/自建） | §1 + `references/mcp-body.md` |
+| 要用 **DB** 注册/更新 MCP（不走 config.yaml）、改 `allow_all_keys`、LiteLLM 与 MCP 不同主机/netns | §1「DB 注册 MCP」+ `references/mcp-db-registration.md` |
 | MCP 注册成功但工具列表为空 / 工具调不通 | §1 的三条致命坑 |
 | 要把技能加进 / 搬进 mcpChores（含 references 怎么读） | §1 的「技能库」段 + `references/skill-sync-chain.md` |
 | 模型直连正常、走网关就坏（图片丢失、参数被丢、空流） | §2 + `references/routing-body.md` |
 | 要换模型版本 / 改 fallback / 换调用方配置 | §2 的「改哪个层」表 + `references/routing-model-group-version-bump.md` |
 | 要把 fallback 链分层（先跳 A、A 再跳 B）/ 把组改名但旧名继续可用 | §2 的「fallback 链与组别名」+ `references/routing-fallback-chain-and-alias.md` |
+| `vision_analyze` 看不懂图 / 带图请求 200 但答「图片没有提供」或瞎猜 | §2「vision 排查」+ `references/routing-fallback-chain-and-alias.md` 的多模态链一节 |
 | 要做「Token Plan 额度用尽自动转第二个 Token Plan、原生只作最后兜底」的双层阶梯 | `references/two-tier-token-plan-ladder.md` |
 | 要把 config.yaml 的模型全部镜像进 DB（后续热改） | §2 的「config → DB 模型镜像」+ `references/model-config-to-db-migration.md` |
 | 要清理 free 组 / 找免费模型 / 换 Honcho embedding | `references/model-free-and-embedding-audit.md` |
 | 要接入生图模型（Qwen-Image / StepFun） | `references/image-generation-provider-onboarding.md` |
-| 要按 Provider 余额/预算做路由、查 MiniMax 额度窗口、从网关读各家实时余额/额度（`/balance/deepseek`、`/quota/*`、`/spend/gemini`；复用 dsh-balance 而不是重写） | `references/provider-quota-and-budget-routing.md` |
+| 要按 Provider 余额/预算做路由、查 MiniMax 额度窗口、从网关读各家实时余额/额度（`/balance/deepseek`、`/quota/*`、`/spend/gemini`；复用 dsh-balance 而不是重写）；或 402/429 说额度用完但余额还有（provider 的 project 月度上限，拿 SpendLogs user_agent 归因）；或备用 balance 后端是否被用（计数/下线）/ qwen-quota-bridge 迁主机 / 旁路验证 / bl CLI 兜底失效排查 | `references/provider-quota-and-budget-routing.md` |
 | 要选 Google Gemini 模型 / 对比 Google AI 订阅与 API 价格 | `references/google-gemini-model-catalog-and-pricing.md` |
 | 要升级 LiteLLM 版本 | §3 + `references/upgrade-body.md` |
 | 问「某个槽位/服务实际用的是哪个模型」 | §4 + `references/audit-body.md` |
@@ -44,6 +46,7 @@ metadata:
 | 某个组花费一直记 $0 / 要给它补价格 / 供应商按人民币计且分高峰闲时 / 订阅套餐（Token·Credit Plan）怎么折算 | §4 + `references/audit-body.md` 的 4g |
 | 要做 LiteLLM 整体配置体检 / 提优化建议（未用凭据、零流量组、缺价、mode 缺失、重复组、错误聚合、管理端点暴露） | §4 + `references/audit-body.md` 的 4i |
 | 问「某服务的自动化任务有哪些」/ 为什么凌晨花钱最多 | §4 的「夜间尖峰多是空闲门控批处理」+ `references/audit-honcho-service-model-config.md` 的 Scheduled automation |
+| 要迁移网关主机（serverhome → helix）/ 查「还有哪些客户端指向旧 host」/ 统一全舰队客户端入口 | §4 的「客户端入口盘点」+ `references/client-endpoint-inventory.md` |
 | 选 chat/completions vs responses，或查端点弃用时间 | §5 + `references/api-body.md` |
 
 ---
@@ -105,9 +108,21 @@ find <new-skill-dir> -mindepth 2 \( -name README.md -o -name index.md \)
 - 聚合端点 `POST /mcp/`（先 `initialize` 再 `tools/list`）返回**所有** key 有权访问的 server 的工具（实测 113 个，含三家搜索工具），完全不需要 per-server 授权。
 - 403 的三种真实原因：①URL 路径写错；②该 server 没写 `allow_all_keys: true`；③key 绑定了 agent 且 agent 的 `object_permission.mcp_servers` 不含它（错误信息会明确提示走 `PATCH /v1/agents/{agent_id}`）。
 - Hermes 侧只要在 `~/.hermes/config.yaml` 的 `mcp_servers:` 里加 `url: http://serverhome/litellm/hermes/<name>/mcp` 就能直接用这三家搜索。
+- **站规：所有应用端的 MCP 一律从 LiteLLM 获取，不要在 nginx 给某个 MCP 单开直连路由让客户端绕过 LiteLLM。** 核对：`hermes config get mcp_servers`——Hermes 现状全部是 `https://litellm.tail2e6efb.ts.net/hermes/<name>/mcp`（唯一例外是直连外部 provider 的 `github` → `https://api.githubcopilot.com/mcp/`）。新增 MCP 要走：注册进 `mcp_servers` → 客户端指向 `https://litellm.tail2e6efb.ts.net/hermes/<name>/mcp` → 不在客户端里直接写 nginx 的 MCP 端口。
+- 改 `mcp_servers` 前先 `docker inspect <litellm容器> --format '{{range .Mounts}}{{.Source}}->{{.Destination}} {{end}}'` 确认容器实际挂载的 config 文件在哪台主机（多主机各有 repo 副本时，改错副本白改）。
 - **Hermes 首次连接 LiteLLM 远程 MCP 可能先报 `Not Found`，不一定是真失败。** v0.23.6 的 HTTP client 会先走 legacy handshake，被 LiteLLM 拒绝后自动重试 `server/discover`（2026-07-28 stateless server），随后注册工具。实测 `hermes mcp test` 可能先失败、agent 日志显示 `legacy handshake rejected (Not Found) — retrying via server/discover`，约 10–30 秒后 `registered 6 tool(s)`。验收要看 `~/.hermes/logs/agent.log` 的 `registered ... tool(s)` 或 `revived — session healthy again`，不要只凭第一次测试的退出码。
 
 **三家搜索实测差异（2026-12-09，同一查询）**：DeepSeek 551ms / 带 `rerank_score`+`date`+authority 分级，最快；MiniMax 1.3s / 中文最全但**返回的 URL 有编码损坏**（`%2a%2a%2a%2a%2a:***@gitee.com`），且必须带 `MM-API-Source: Minimax-MCP` 头；StepFun 3.8s / **返回纯 JSON-RPC 而非 SSE**（按 SSE 解析会失败），需先 `initialize` 取 session id，且官方脚本需传 `use_common_search` 否则结果为空。
+
+### DB 注册 MCP（不走 config.yaml，热生效）
+
+`config.yaml: mcp_servers:` 与 DB 表 `"LiteLLM_MCPServerTable"`（serverhome `litellm_db`，库 `llmproxy`）是两套路径；`GET /v1/mcp/server` 回显 `is_config: false` + UUID `server_id` = DB 行，**改 DB 行走管理 API，不改 config.yaml、不用重启**。helix 的 litellm 经 `litellm-dbtunnel` 连同一个库 → 任一台改 DB 两台生效。
+
+- 管理 API（容器内 `http://127.0.0.1:4000` + `Authorization: Bearer $LITELLM_MASTER_KEY`）：`GET/POST/PUT /v1/mcp/server`（PUT 必带 `server_id`，返回 **202**）、`DELETE /v1/mcp/server/{server_id}`、`GET /v1/mcp/server/health`（逐 server_id 真健康检查）、`POST /mcp-rest/test/connection`、`/mcp-rest/tools/list|call`。公共 https 管理口有 403 收口 → 进容器打 127.0.0.1。
+- **`allow_all_keys` 是授权总闸**：DB 行常是 `false` + 空 `mcp_access_groups` → Hermes 的 key 调 MCP 会 403 `The key is not allowed to access the requested MCP servers`。与 config 条目一致应设 `true`。
+- **URL 要对「接流量的 LiteLLM」且两台都可达**（nginx `/hermes/` → helix `100.66.66.102:4000` 主 + serverhome `litellm:4000` 备）。MCP 若在 serverhome 的 netns 里（如 headroom-mcp 并入 nginx netns，只有 netns 内 8788、无 docker DNS 名），就给 nginx vhost 加 `location /headroom-mcp/ { proxy_pass http://127.0.0.1:8788/; proxy_http_version 1.1; proxy_set_header Connection ""; proxy_set_header Host "nginx:8788"; proxy_buffering off; proxy_read_timeout 3600s; }`（Host 要命中 MCP 的 `HEADROOM_MCP_ALLOWED_HOSTS`），DB url 写 `https://litellm.tail2e6efb.ts.net/headroom-mcp/mcp`。这是服务端上游路由，不是客户端直连；客户端仍只连 `https://litellm.tail2e6efb.ts.net/hermes/<server_name>/mcp`。
+- 验证四步：DB 回显 url/allow_all_keys → `/v1/mcp/server/health` 该 id `healthy` → 直打 https 上游 initialize 200 + `mcp-session-id` → 带 Hermes key 打 LiteLLM 的 `/hermes/<server_name>/mcp`（initialize → tools/list → tools/call）。经 LiteLLM 的工具名是 `<server_name>-<tool>`（实测 `headroom-headroom_compress|retrieve|stats`）。
+- 其他 DB/API 设置速查（模型 `/model/*`、key `/key/*`、access group/toolset）与 config 拥有的键（`router_settings.fallbacks`、config 的 `mcp_servers:`）的边界 → `references/mcp-db-registration.md`。
 
 ### 接完之后：验证 MCP HTTP 端点本身
 
@@ -141,6 +156,8 @@ find <new-skill-dir> -mindepth 2 \( -name README.md -o -name index.md \)
 **给单个 deployment 设 timeout（生图必备）**：`router_settings.timeout: 120` 对 47–84s 的生图余量太薄。用 `POST /model/update` 传**部分** `litellm_params`（`{"timeout": 300}`）即可 —— 该端点按 merge 写入，不会清掉原有 `model` / `litellm_credential_name` / `api_base`（回读 `/model/info` 的 `litellm_params.timeout` 确认，并抽查一条非目标组没被改动）。判据：`/model/info` 里 `mode == 'image_generation'` 的 deployment 逐个设，先试 1 个再批量。
 
 **改前缀只动一行**：`deepseek/deepseek-flash` → `openai/deepseek-flash` 能让原生 `deepseek_web_search` 工具透传；`model_name` 保持不变，所以 fallback 和所有调用方都不用改。
+
+**vision 排查：带图请求 200 但答案瞎编 = fallback 落到了纯文本模型。** Hermes 的 `auxiliary.vision` 指向 `minimax` 组；该组 429 时走 fallback，若落点是 `qwen-deepseek-pro`（deepseek-v4-pro 纯文本）它**不报错**，照常 200 然后回「图片没有提供」/瞎猜颜色 —— `vision_analyze` 静默失灵。fallback 落点必须用会看图的档（`qwen-deepseek-flash-mintgreen`、`free` 的 qwen3.5-plus、`subscripe` 的 MiniMax-M4；四色判别实测见 references）。判据：响应的 `model` 字段或 `LiteLLM_SpendLogs.model` 落到哪个 deployment。隔离实验：`/model/new` 建无 fallback 的单条探针组直接打图，看真实上游错误（能看出主源是不是 429）；用完 `/model/delete` 传 UUID。
 
 ### fallback 链与组别名
 
@@ -261,7 +278,15 @@ DB 里的 model 行是**加密的**（`LITELLM_SALT_KEY`），读 `LiteLLM_Proxy
 
 **删一个模型组之前，把同一套枚举反过来跑一遍**：在调用方 config、服务容器 env、网关 config 里 grep 这个名字，确认零引用再删。名字还被人用着就删，调用方会在下一次请求时静默失败。
 
-→ 完整内容：`references/audit-body.md`；审计脚本：`scripts/audit-spend_log_alias_audit.sh`（别名→上游）；时间窗归因脚本：`scripts/audit-spend_window_by_caller.sh <start_utc> <end_utc> [offset]`；记忆服务的槽位映射与定时任务节奏：`references/audit-honcho-service-model-config.md`
+**客户端入口写 `hostname`（Tailscale 服务名），不要写 serverhome / IP / 容器名。** 网关换主机时只有指向 `https://litellm.tail2e6efb.ts.net` 的调用方会跟着 `svc:litellm` 自动走；写死 `serverhome.tail2e6efb.ts.net/litellm/…`、`http://serverhome/litellm/…`、`http://100.66.66.203/litellm/…`、`http://litellm:4000`（docker 内名）或 `http://host.docker.internal:4000` 的全都要逐台改。同一个服务在不同主机上就可能有多种写法（Hermes 三台各不相同），按「前缀」grep，不要只搜一个 host。
+
+**盘点顺序（漏一层就等于没查）：** ① 客户端配置——Hermes `config.yaml` 的六个位置（`model` / `fallback_providers` / `auxiliary.*` / `custom_providers` / `image_gen` / `mcp_servers[].url`）、DSH 的 `cordis.patch.yml`；② 服务容器 env（`docker inspect`，源头是 compose 目录里的一份 `.env`：honcho 各槽位 `*_MODEL_CONFIG__OVERRIDES__BASE_URL`、headroom `OPENAI_TARGET_API_URL`、mem0 `OPENAI_BASE_URL`）；③ 独立项目配置（dewfor easy-tts 的 `LLM_BASE_URL`、pi0wh 的 ai-balance-service）；④ ssh 不通的主机写「未检查」，不要写成「干净」。Hermes 主机 `.env` 里遗留的 `LITELLM_BASE_URL`（`http://litellm:4000` 之类）在 hermes-agent 里无读取方，属死配置，清理即可、不要当活路径。
+
+**改之前先验路径齐不齐：** 客户端统一改成**短通道路径** `https://litellm.tail2e6efb.ts.net/<chan>/...`（`/hermes`、`/dsh`、`/honcho/<slot>`、`/headroom`；MCP 是 `/hermes/mcp/<id>` 与 `/hermes/<search>/mcp`），**删掉旧 URL 的 `/litellm` 前缀**——不是只换 host 保留长路径，`/litellm/<chan>/` 只是历史兼容写法。替换规则：`http://(serverhome(.tail2e6efb.ts.net)?|100.66.66.203|litellm:4000|host.docker.internal:4000)/litellm/` → `https://litellm.tail2e6efb.ts.net/`；已经改成 `https://litellm.tail2e6efb.ts.net/litellm/…` 的还要再去掉 `/litellm`。逐通道验短路径 200：`/hermes/v1/models`、`/dsh/v1/models`、`/honcho/embed/v1/models`、`/headroom/v1/models`，再 POST `…/dsh/v1/chat/completions` 200（MCP 端点 400 是握手前的正常状态）。改完每个客户端都要重启（Hermes `restart`/`reload`、DSH `dsh-web` 或桌面 app、honcho `docker compose up -d api deriver`、其它容器各自 restart）——配置只在启动时读。**重建 honcho api 前先确认镜像 tag 与共享库 alembic head 一致（旧镜像一重建就起不来），见 honcho-memory-ops。**
+
+**Windows 主机（nuc6 式 ssh 到 cmd.exe）别在命令行里嵌 PowerShell 引号。** `ssh host 'powershell -Command "... | ... "'` 里 `|`、`:` 会被 cmd 先拆（报「不是内部或外部命令」）：本地 python 把脚本编成 `utf-16-le` base64，`ssh host "powershell -NoProfile -EncodedCommand $B64"`。读值用 `copy`（备份）、`type`、`ConvertFrom-Json`，找进程用 `tasklist /fi "PID eq N"` / `netstat -ano | findstr LISTENING`。
+
+→ 完整内容：`references/audit-body.md`；客户端入口清单：`references/client-endpoint-inventory.md`；审计脚本：`scripts/audit-spend_log_alias_audit.sh`（别名→上游）；时间窗归因脚本：`scripts/audit-spend_window_by_caller.sh <start_utc> <end_utc> [offset]`；记忆服务的槽位映射与定时任务节奏：`references/audit-honcho-service-model-config.md`
 
 ---
 
@@ -314,7 +339,7 @@ DB 里的 model 行是**加密的**（`LITELLM_SALT_KEY`），读 `LiteLLM_Proxy
 - **别用 shell 管道聚合几万行 JSON 日志** —— 会超时；用 `execute_code` 读文件算分位数
 - **ssh 里跑 psql 别把 SQL 塞进行内引号** —— `ssh host 'psql -c "… like '\''d698%'\''"'` 里的引号和 `$$` 会被**远端** shell 先展开（`$$` 变 PID），报 `trailing junk after numeric literal at or near "1310626d698"`。SQL 一律走 stdin：`ssh host 'docker exec -i litellm_db psql -U llmproxy -d litellm -tA' <<'SQL' … SQL`；`<<'SQL'` 的引号同时挡住本地展开。查 honcho 库、查 nginx 日志同理
 
-- **serverhome 上有第二个 docker daemon**：litellm / litellm_db / nginx / honcho / searxng 都挂在 `unix:///run/docker-second.sock`（`~/.local/bin/docker` 只是设 `DOCKER_HOST` 的 wrapper）；默认 `/var/run/docker.sock` 只有 openwrt 那两个容器。脚本里 `subprocess.run(['docker', …])` 可能落到错 daemon（报 `No such container: litellm_db`）→ 一律显式 `docker -H unix:///run/docker-second.sock`
+- **serverhome 上有第二个 docker daemon**：litellm / litellm_db / nginx / honcho / searxng 都挂在 `unix:///run/docker-second.sock`（`~/.local/bin/docker` 只是设 `DOCKER_HOST` 的 wrapper）；默认 `/var/run/docker.sock` 只有 openwrt 那两个容器。脚本里 `subprocess.run(['docker', …])` 可能落到错 daemon（报 `No such container: litellm_db`）→ 一律显式 `docker -H unix:///run/docker-second.sock`；`docker compose` 同理用 `sudo -n env DOCKER_HOST=unix:///run/docker-second.sock docker compose …`（在 compose 目录里跑）
 - **给 nginx 加完 admin 403 收口后，自己再调管理 API 也会 403**：改走 `http://127.0.0.1:4000`（该端口有发布，未带 key 返回 401）+ 从 nginx conf 里用正则抽出的注入 Bearer（脚本内读、不打印）；别为了调 API 去回滚 403
 
 > mcpChores 调用：`{"list": true}` 列全部附件（references/ scripts/ templates/），`{"file": "references/x.md"}` 读附件（可只写文件名），留空返回本正文。
