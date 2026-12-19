@@ -82,7 +82,7 @@ LiteLLM 1.112.1 **没有 StepFun 生图专用适配**。可以用 OpenAI 兼容�
 
 MiniMax H3 Image 的套餐配额只消耗 M Plan 的 **weekly** 窗口；出现 `2056` / 429 时先看 `/quota/minimax` 的 `current_weekly_remaining_percent`，不要被 `current_interval_remaining_percent` 的 98% 误导。
 
-config 写法（**必须写在 config.yaml 的 `router_settings.fallbacks`，`POST /fallback` 会因 config ownership 返回 400**）：
+config 写法（**2026-12-20 起 `router_settings` 已在 DB：用 `POST /fallback` 或 `POST /config/update` 热改，无需改 config.yaml**；下文为历史 config 写法）：
 
 ```yaml
 router_settings:

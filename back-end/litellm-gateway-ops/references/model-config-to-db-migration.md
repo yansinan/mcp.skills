@@ -1,4 +1,43 @@
-# config.yaml 模型 → DB 镜像（为热加载铺路）
+# config.yaml → DB 迁移 & 模型能力对齐（v1.115，2026-12-20 实测）
+
+**现状（2026-12-20 已迁完）**：config.yaml 只剩 `model_list`（空）与 `general_settings.master_key`（`os.environ/...`，env 引用必须留 YAML）。
+其余全在共享 DB：`router_settings`（16 条 fallbacks + 4 条 alias + num_retries/allowed_fails/cooldown_time/timeout）、
+`litellm_settings.drop_params`、general_settings 的 spend 日志三项、6 个 MCP（`is_config=false`）、search_tool `searxng`、6 条 pass-through（`is_from_config=false`）、35 个模型 deployment。
+helix `/health` 重启到 200 约 55s，serverhome 约 38s。
+
+## 1) 哪些 section 可进 DB，怎么热生效
+
+- DB 表 `"LiteLLM_Config"(param_name text PK, param_value jsonb)`，一行一个 section：`router_settings`（含 fallbacks / model_group_alias）、`litellm_settings`、`general_settings`。
+- 管理 API（隐藏，admin）`POST /config/update`，body 同 config.yaml 的 section dict；写入即 `invalidate_config_param`。
+- **优先级：config.yaml 赢**。YAML 里存在的 key 会被 `SettingsStore.rejected_writes` 拒绝写 DB（400 `... set in the config file and cannot be changed here`）；`owned_by_config` 看启动时加载的 YAML，所以先改 YAML 去掉该 key 再写 DB。
+- `GET /router/settings`、`/model/info` 相关管理端点、fallback 管理、cost_tracking 等会内部 `proxy_config.get_config()`：重读磁盘 config.yaml → `_load_yaml_settings_stores` → `_update_config_from_db`。**借此可在不重启的情况下让改后的 YAML + DB 立即生效**（GET /router/settings 一发即可）。
+- 直接 SQL 写 `LiteLLM_Config` **不会失效进程内缓存**（缓存里还是旧值）；验证会看到旧值（如 num_retries 2 / timeout 6000 的 stale 行）。解决：再用 `POST /config/update` 写一遍（或重启）。迁移前 DB 已有 stale `router_settings`：必须先写好 DB 再删 YAML，否则删 YAML 后旧 DB 值瞬间成为生效值。
+- 只能留 YAML 的 general_settings key（`_reject_yaml_only_general_settings_update`）：`master_key` 等 4 个 YAML-only 常量外的都可以进 DB。`master_key: os.environ/...` 留 YAML。
+
+## 2) 只有 DB 没有的：mcp_servers / search_tools / pass_through_endpoints
+
+- YAML 里的这些在运行时只在内存（API 返回 `is_config: true` / `is_from_config: true`），DB 表（`LiteLLM_MCPServerTable`、`LiteLLM_SearchToolsTable`）里没有行。
+- `mcp_servers` YAML 只在启动时由 `_init_non_llm_configs` → `load_servers_from_config` 加载（proxy_server.py:7647-7679），无热重载。search_tools/pass_through 同理来自 get_config 的 section。
+- 所以迁移顺序：先删 YAML 里三段 → 重启 litellm → 立即用 API 创建 DB 记录：
+  - MCP：`POST /v1/mcp/server` body `AdminNewMCPServerRequest`（server_name, transport, command, args, env, url, static_headers, allow_all_keys, description；不能带 `-`，重名报冲突）
+  - search：`POST /search_tools` body `{"search_tool": {"search_tool_name":..., "litellm_params": {...}}}`
+  - pass-through：`POST /config/pass_through_endpoint` body 即端点 dict（path/target/headers/methods/timeout/auth；`Bearer os.environ/VAR` 字符串在运行时解析）
+- 同名与 config 内存记录冲突（`An MCP server with ... already exists`），所以必须重启后再创建。
+- 重启：helix `/health` 需 ~55s 才 200，serverhome ~38s（dashboard 轮询 1s 内）。重启落在 tool 调用窗口内不会打断 Hermes 的 LLM 请求（下一轮模型调用在重启完成后才发起）。
+- 验证：`GET /v1/mcp/server` 所有 `is_config=false`；`GET /search_tools/list` searxng 有 id 且 `is_from_config=false`；`GET /config/pass_through_endpoint` 6 条 `is_from_config=false`；`POST /<name>/mcp` initialize 200。
+
+## 3) 模型能力对齐（model_info）
+
+- 修改用 `PATCH /model/{model_id}/update` body `{"model_info": {...partial...}}`（只改给的字段，credential/litellm_params 不动）。
+- 关键字段：`supports_vision`、`supports_reasoning`、`supports_function_calling`、`supports_tool_choice`、`supports_response_schema`、`max_input_tokens`、`max_output_tokens`、`reasoning_effort_levels`（`litellm/litellm_core_utils/reasoning_effort_capability.py`，合法值 none/minimal/low/medium/high/xhigh/max）。
+- LiteLLM 自带注册表和 provider registry 会错/缺：`minimax/MiniMax-M4` 官方多模态但 `supports_vision=False`；`openai/deepseek-flash` 注册表 vision=False reason=False；`step-5` 无 provider 支持（custom_openai）。**只有 deployment 的 model_info 参与 reasoning_effort 解析（`deployment_reasoning_effort_levels`），所以必须在 DB model_info 上声明**。
+- 官方档位：DeepSeek deepseek-flash `reasoning_effort` low/high/max（thinking 开关 `{"thinking":{"type":"enabled/disabled"}}`，默认开）；MiniMax M4 / M3.1-Flash low..max 默认 max、不能关 thinking；StepFun step-5 low/medium/high；Gemini 4 Neon/Hydrogen thinking_level low/medium/high/xhigh（无 minimal）。
+- 阿里云百炼（qwen_ai_platform/dashscope）：hybrid thinking 用 `extra_body {"enable_thinking": bool}` + `thinking_budget`；LiteLLM dashscope adapter 的 supported params 里有 `reasoning_effort` 但 enable_thinking 需 extra_body。
+- `deepseek-native` 目前用 `openai/deepseek-flash`：2026-12 官方月限额 ¥40 用完时返回 402（不是配置问题）。
+
+---
+
+## 历史：model_list 镜像（本次之前的老流程，仍适用于 config 里的 model_list）
 
 目标：模型改动不再依赖重启。`/model/new`、`/model/delete` 是热写；config.yaml 的 model_list 只能在启动时读。
 

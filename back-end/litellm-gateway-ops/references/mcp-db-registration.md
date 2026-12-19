@@ -101,10 +101,11 @@ Hermes key 在 `~/.hermes/config.yaml` 的 `custom_providers`（`base_url: https
 | 模型组（deployment、价格、timeout） | `/model/new`、`/model/update`、`/model/delete`（§2） | DB 拥有的行（`model_info.id` 是 UUID）；config 组的 update 会误删 |
 | 虚拟 key | `/key/generate`、`/key/list`、`/key/regenerate`（§4） | DB（明文只在 generate 时返回一次） |
 | MCP 访问组 / toolset | `/v1/mcp/access_groups`、`/v1/mcp/toolset` | DB |
-| `router_settings.fallbacks` / `model_group_alias` | 只能改 `config.yaml` + restart | **config 拥有**（DB 里的副本无效） |
-| config 里写的 `mcp_servers:`（三家搜索等） | 改 config + restart | config 拥有 |
+| `router_settings` / `litellm_settings` / `general_settings` 段 | `POST /config/update`（隐藏端点，admin）或 `GET /router/settings` 触发 `get_config()`；直接 SQL 写 DB 会命中旧缓存 | **DB**（2026-12-20 起）。YAML 里有同名 key 时 DB 值被忽略：先删 YAML 再写 DB |
+| `router_settings.fallbacks` / `model_group_alias` | `POST /fallback` 或 `/config/update` | DB |
+| `pass_through_endpoints` / `search_tools` / `mcp_servers` | `/config/pass_through_endpoint`、`/search_tools`、`/v1/mcp/server` | DB（三者 YAML 版只在启动/内存里；先删 YAML、重启一次 litellm，再立即用 API 建 DB 记录） |
 
-经验规则：**能在 DB 里看到、管理 API 能 CRUD 的 → 走 API 热改，不要动 config.yaml，也不要重启 LiteLLM；config 拥有的键（fallback 链、router_settings、config 的 mcp_servers 段）→ 只能改 config + 重启。**
+经验规则：**能走管理 API 的 → 走 API 热改，不要动 config.yaml、不要重启。** 改 `router_settings` 等 section 用 `POST /config/update`（热生效）；只改 YAML 时，`GET /router/settings` 会触发 `get_config()` 重读磁盘 YAML 并叠加 DB。细节：`references/model-config-to-db-migration.md`。
 
 ## 2026-12-19 headroom 实例变更记录
 

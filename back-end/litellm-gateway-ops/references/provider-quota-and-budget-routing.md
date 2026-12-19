@@ -238,5 +238,5 @@ group by 1 order by 2 desc limit 5;
 
 ## 相关陷阱
 
-- `POST /fallback` 在 `router_settings.fallbacks` 由 config.yaml 拥有时返回 400，必须改 config；详见 `routing-fallback-chain-and-alias.md`。
+- `POST /fallback` 在 `router_settings.fallbacks` 由 config.yaml 拥有时返回 400；2026-12-20 起 fallbacks 在 DB，接口可用。详见 `routing-fallback-chain-and-alias.md`。
 - 图片请求的 `size` 必须满足 provider 最小面积。MiniMax H3 Image 不接受 512×512（面积低于 655360）；用 1024×1024 或更大。

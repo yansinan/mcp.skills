@@ -55,6 +55,8 @@ curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:4000/fallback/cheep
 
 **`POST /fallback` 不是万能热改。** 当 `router_settings.fallbacks` 已经写在 config.yaml 时，接口会返回 400：`router_settings key 'fallbacks' is set in the config file and cannot be changed here`；此时 DB 里的 fallback 副本会被忽略。必须改 config，再用一次 `get_config()`（例如 `GET /v2/model/info`）让它生效。
 
+> 2026-12-20 起 fallbacks 已迁入 DB（config.yaml 不再有 `router_settings`），`POST /fallback` 生效，不再 400。若哪天 config.yaml 又写回该键，仍会回到上面的旧行为。
+
 1. 用 `POST /model/block {"model_id": "<model_info.id>"}` 屏蔽 DB deployment；验证 `/v1/models` 不再列出该组，直接请求返回 403 `Model is blocked`。
 2. 把指向该组的所有 fallback 改成下一跳（如 `deepseek-v4-flash`）。**`POST /fallback` 可能失败**：如果宿主 config.yaml 曾被替换（写文件时换了 inode），容器内会出现 `Config file not found: /app/config.yaml`，`docker cp` 也会报 `device or resource busy`。这是 stale bind mount（`/proc/self/mountinfo` 里显示 `config.yaml//deleted`），但**不用重启容器也能修**：
 

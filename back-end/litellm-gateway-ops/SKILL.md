@@ -1,8 +1,8 @@
 ---
 name: litellm-gateway-ops
 description: "Operate and troubleshoot the LiteLLM gateway."
-version: 2.4.0
-author: hermes
+version: 2.5.0
+author: Hermes Agent
 license: MIT
 tags: [litellm, gateway, proxy, mcp, routing, upgrade, audit, openai-api, llm]
 metadata:
@@ -16,6 +16,12 @@ metadata:
 自建 LiteLLM Proxy 的全生命周期操作手册：接入 MCP、排查路由问题、安全升级、审计模型用量、选对 API 端点。
 
 **这个技能是索引。** 每节先给判断依据和最小步骤，需要深挖时看 `references/` 下对应文件。
+
+## When to Use
+
+- 接入/排查 MCP、改模型或 fallback 链、升级 LiteLLM 版本、审计用量/成本、选 API 端点；
+- 把 config.yaml 的配置段迁到 DB（共享 DB 热加载），或给模型补官网能力（vision / thinking / reasoning_effort 档位）；
+- 任何「直连好走网关坏 / 某槽位实际用什么模型 / 谁在烧钱 / 额度怎么配」的问题。
 
 ## 先定位你在哪个问题域
 
@@ -31,6 +37,7 @@ metadata:
 | `vision_analyze` 看不懂图 / 带图请求 200 但答「图片没有提供」或瞎猜 | §2「vision 排查」+ `references/routing-fallback-chain-and-alias.md` 的多模态链一节 |
 | 要做「Token Plan 额度用尽自动转第二个 Token Plan、原生只作最后兜底」的双层阶梯 | `references/two-tier-token-plan-ladder.md` |
 | 要把 config.yaml 的模型全部镜像进 DB（后续热改） | §2 的「config → DB 模型镜像」+ `references/model-config-to-db-migration.md` |
+| 要把 config.yaml 的 `router_settings`/`litellm_settings`/`general_settings`/资源段迁到 DB，或把模型 `model_info` 对齐官网能力（vision / thinking / reasoning_effort 档位） | §2 的「配置与能力对齐」+ `references/model-config-to-db-migration.md` |
 | 要清理 free 组 / 找免费模型 / 换 Honcho embedding | `references/model-free-and-embedding-audit.md` |
 | 要接入生图模型（Qwen-Image / StepFun） | `references/image-generation-provider-onboarding.md` |
 | 要按 Provider 余额/预算做路由、查 MiniMax 额度窗口、从网关读各家实时余额/额度（`/balance/deepseek`、`/quota/*`、`/spend/gemini`；复用 dsh-balance 而不是重写）；或 402/429 说额度用完但余额还有（provider 的 project 月度上限，拿 SpendLogs user_agent 归因）；或备用 balance 后端是否被用（计数/下线）/ qwen-quota-bridge 迁主机 / 旁路验证 / bl CLI 兜底失效排查 | `references/provider-quota-and-budget-routing.md` |
@@ -102,7 +109,7 @@ find <new-skill-dir> -mindepth 2 \( -name README.md -o -name index.md \)
 输出非空就重命名后再推。
 
 **MCP 访问授权的真实机制（2026-12-09 实测，v1.112.1）**：
-- 三家搜索 MCP（`deepseek_search` / `minimax_search` / `stepfun_search`）写在 **config.yaml 的 `mcp_servers:`** 里（不是 DB 的 `LiteLLM_MCPServerTable`）即可生效，**不需要给 API key 单独授权**。DB 表里只有 `github` 一行，那是 UI 建的条目，与 config.yaml 条目是两套注册路径。
+- 三家搜索 MCP（`deepseek_search` / `minimax_search` / `stepfun_search`）历史上写在 **config.yaml 的 `mcp_servers:`**（内存 config 记录，`is_config: true`）；2026-12-20 已全部迁入 DB（`is_config: false`），config.yaml 里不再有 `mcp_servers:`。无论哪种来源，都**不需要给 API key 单独授权**（`allow_all_keys: true` 即可）。
 - 授权开关是 `allow_all_keys: true`（config.yaml 每个 server 下写），等价于 LiteLLM 源码 `MCPServerManager.get_allow_all_keys_server_ids()` → 绕过 per-key 限制。
 - **URL 形式很关键**：scoped 路径是 `/{server_name}/mcp`（**没有 `/mcp/` 前缀**），如 `http://serverhome/litellm/hermes/deepseek_search/mcp`。写成 `/mcp/deepseek_search/mcp` 会得到 403 `The key is not allowed to access the requested MCP servers`。这是 `/mcp/{name}/mcp` vs `/{name}/mcp` 两种路由，容易踩。
 - 聚合端点 `POST /mcp/`（先 `initialize` 再 `tools/list`）返回**所有** key 有权访问的 server 的工具（实测 113 个，含三家搜索工具），完全不需要 per-server 授权。
@@ -122,7 +129,7 @@ find <new-skill-dir> -mindepth 2 \( -name README.md -o -name index.md \)
 - **`allow_all_keys` 是授权总闸**：DB 行常是 `false` + 空 `mcp_access_groups` → Hermes 的 key 调 MCP 会 403 `The key is not allowed to access the requested MCP servers`。与 config 条目一致应设 `true`。
 - **URL 要对「接流量的 LiteLLM」且两台都可达**（nginx `/hermes/` → helix `100.66.66.102:4000` 主 + serverhome `litellm:4000` 备）。MCP 若在 serverhome 的 netns 里（如 headroom-mcp 并入 nginx netns，只有 netns 内 8788、无 docker DNS 名），就给 nginx vhost 加 `location /headroom-mcp/ { proxy_pass http://127.0.0.1:8788/; proxy_http_version 1.1; proxy_set_header Connection ""; proxy_set_header Host "nginx:8788"; proxy_buffering off; proxy_read_timeout 3600s; }`（Host 要命中 MCP 的 `HEADROOM_MCP_ALLOWED_HOSTS`），DB url 写 `https://litellm.tail2e6efb.ts.net/headroom-mcp/mcp`。这是服务端上游路由，不是客户端直连；客户端仍只连 `https://litellm.tail2e6efb.ts.net/hermes/<server_name>/mcp`。
 - 验证四步：DB 回显 url/allow_all_keys → `/v1/mcp/server/health` 该 id `healthy` → 直打 https 上游 initialize 200 + `mcp-session-id` → 带 Hermes key 打 LiteLLM 的 `/hermes/<server_name>/mcp`（initialize → tools/list → tools/call）。经 LiteLLM 的工具名是 `<server_name>-<tool>`（实测 `headroom-headroom_compress|retrieve|stats`）。
-- 其他 DB/API 设置速查（模型 `/model/*`、key `/key/*`、access group/toolset）与 config 拥有的键（`router_settings.fallbacks`、config 的 `mcp_servers:`）的边界 → `references/mcp-db-registration.md`。
+- 其他 DB/API 设置速查（模型 `/model/*`、key `/key/*`、access group/toolset、settings 段 `/config/update`）→ `references/mcp-db-registration.md`；config.yaml 现在只剩 `master_key` 与空 `model_list`。
 
 ### 接完之后：验证 MCP HTTP 端点本身
 
@@ -146,12 +153,27 @@ find <new-skill-dir> -mindepth 2 \( -name README.md -o -name index.md \)
 |---|---|---|
 | 模型背后的上游（版本 bump） | DB 组用 `/model/update`；config 组改 config.yaml 的 `model:` 行 | 改 upstream，`model_name` 不动 |
 | 调用方的路由 | 调用方自己的 config | 改完必须真发一次请求验证 |
-| fallback 链 | **config.yaml 拥有这个键**，DB 里的副本无效 | 改 config |
+| fallback 链 / 组别名 | **DB 拥有**（2026-12-20 起）：`POST /fallback` 或 `POST /config/update` 写 `router_settings`；改完 `GET /router/settings` 看 `source=db` | `POST /fallback`，或 `/config/update` 整段替换 |
 | DB 拥有的组（`model_info.id` 是 UUID） | `/model/new` / `/model/update` / `/model/delete` | 优先 `/model/update` 原地改；只有要移除才 delete |
 
 `/model/update` 对 **config 来源**的模型（`model_info.id` 是 64-hex）会**删掉组并让调用方瘫痪**（`400 Can't edit model...`）。DB 拥有的组（UUID）用 `/model/update` 是正常路径；发送合并后的 `litellm_params`，`model_info` 只传 `{id, mode}` 等要改字段，不要回传 `/model/info` 的整块派生字段。
 
 **改完 config.yaml 不要立刻验收，热加载是延迟的。** 实测新写的 `router_settings.fallbacks` 在 8 秒后查 `/fallback/<组>` 仍是 404 般的旧值，约 45 秒后才出现。验证要**轮询等到生效**（隔几十秒重查一次），别在第一次未命中就判定「配置写错」并回滚一个本来正确的改动。
+
+2026-12-20 起改法变了：显式打一次 `GET /router/settings` 会触发 `proxy_config.get_config()`，立即重读磁盘 config.yaml + 叠加 DB 并回显每键 `source`（`db`/`default`/`config`）——看到 `db` 才算生效，不必干等。
+
+### 配置段迁 DB 与模型能力对齐（2026-12-20 已落地）
+
+**config.yaml 现在只剩 `model_list`（空）+ `general_settings.master_key`。** 其余在共享 DB 表 `"LiteLLM_Config"`（一行一个 section）：`router_settings`（16 条 fallbacks + 4 条 alias + num_retries/allowed_fails/cooldown_time/timeout）、`litellm_settings`（drop_params）、`general_settings`（spend 日志三项并入原有行）；资源类 `mcp_servers` / `search_tools` / `pass_through_endpoints` 也全在 DB。
+
+- **改 section**：隐藏端点 `POST /config/update`（admin，body 同 config.yaml 各段）→ 写入即 `invalidate_config_param` 热生效。**直接 SQL 写 DB 不失效缓存**（`/router/settings` 仍回显旧值）——必须再打一次 `/config/update`。
+- **优先级：YAML 赢**。YAML 里存在同名 key 时写 DB 返回 400 `... set in the config file and cannot be changed here`；所以顺序是「先写好 DB（覆盖 stale 行）→ 删 YAML 段 → 触发 get_config」。顺序反了：删 YAML 那一瞬旧的 DB 行（如 stale timeout 6000/num_retries 2）会变成生效值。
+- **资源类三兄弟需要一次重启**：YAML 里的 `mcp_servers` 只在启动时加载（`_init_non_llm_configs` → `load_servers_from_config`）、`search_tools`/`pass_through_endpoints` 也只经 `get_config` 的 YAML 段生效，改名/换来源都撞冲突（`An MCP server with ... already exists`）。流程：删 YAML 三段 → 重启 litellm（helix 约 55s 到 `/health` 200，serverhome 约 38s）→ 立刻用 API 重建 DB 记录：`POST /v1/mcp/server`（`server_name`/`transport`/`command,args,env` 或 `url,static_headers`/`allow_all_keys`）、`POST /search_tools {"search_tool": {...}}`、`POST /config/pass_through_endpoint`（端点 dict）。验收：`is_config=false` / `is_from_config=false` + `initialize` 200。
+- **重启窗口可以安全地落在 tool 调用期间**：Hermes 的下一轮 LLM 请求在重启完成后才发起（前提：先备份 config.yaml 两侧 + `LiteLLM_Config` 行快照）。
+- **模型能力对齐（model_info）**：`PATCH /model/{model_id}/update`，body `{"model_info": {...partial...}}`，只改给的字段不动 credential。LiteLLM 自带注册表会判错（`MiniMax-M4`、`openai/deepseek-flash` 都是 vision=False，`step-5` 无能力）→ 以官网为准写 deployment 的 `supports_vision`/`supports_reasoning`/`supports_function_calling`/`supports_tool_choice`/`supports_response_schema`/`max_input_tokens`/`max_output_tokens`/`reasoning_effort_levels`。**只有 deployment 的 model_info 参与 `reasoning_effort` 解析**（`litellm_core_utils/reasoning_effort_capability.py`，合法值 none/minimal/low/medium/high/xhigh/max）。官方档位：DeepSeek deepseek-flash `low/high/max`（`thinking: {type}` 是开关，默认开）；MiniMax M4 / M3.1-Flash `low..max` 默认 max、不能关 thinking；StepFun step-5 `low/medium/high`；Gemini 4 Neon/Hydrogen `low/medium/high/xhigh`（无 minimal）；阿里云百炼 hybrid 用 `extra_body {"enable_thinking": bool}` + `thinking_budget`。
+- **`deepseek/` 原生 adapter（v1.115）已修好 vision 与 reasoning_content 回填**（`_fill_reasoning_content`）；仅 `hosted_mcp_tool_handling=drops` 仍丢服务端搜索工具。所以「openai/ 比 deepseek/ 能力全」的旧结论现在只剩服务端搜索一项；`openai/deepseek-flash` 注册表仍是 vision=False，需要手写 model_info。
+
+细节与旧流程：`references/model-config-to-db-migration.md`。
 
 **给单个 deployment 设 timeout（生图必备）**：`router_settings.timeout: 120` 对 47–84s 的生图余量太薄。用 `POST /model/update` 传**部分** `litellm_params`（`{"timeout": 300}`）即可 —— 该端点按 merge 写入，不会清掉原有 `model` / `litellm_credential_name` / `api_base`（回读 `/model/info` 的 `litellm_params.timeout` 确认，并抽查一条非目标组没被改动）。判据：`/model/info` 里 `mode == 'image_generation'` 的 deployment 逐个设，先试 1 个再批量。
 
@@ -307,7 +329,7 @@ DB 里的 model 行是**加密的**（`LITELLM_SALT_KEY`），读 `LiteLLM_Proxy
 
 ## 全局铁律
 
-- **永不重启你自己正在经过的网关**；把重启交给用户并给出确切命令
+- **永不重启你自己正在经过的网关**；把重启交给用户并给出确切命令（例外 2026-12-20 实测：用户已批准迁移且必须重启时，可把重启放在**tool 调用窗口内**——Hermes 的下一轮 LLM 请求在重启完成后才发起；先备份 config.yaml + `LiteLLM_Config` 行快照，重启后立即用 API 重建资源。helix litellm `/health` 到 200 约 55s）
 - **诊断不写配置**；交付证据 + 候选修复，收尾确认零改动、删掉所有探针脚本
 - **用户说「先出方案」就只出方案** —— 调查可以读、可以查库，但不动 nginx/`.env`/config；把「改什么、中断多久、怎么回滚」列清楚等批准
 - **归因结论要标明数据源层**：`model_group` 是别名、`model` 是上游、`api_key` 是入口；三者混着说等于没结论
