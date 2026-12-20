@@ -12,7 +12,7 @@ LiteLLM 的 MCP 服务器有两套注册路径，互不相通：
 ## 管理 API（v1.115.0-rc.2 实测）
 
 基址：LiteLLM 容器内的 `http://127.0.0.1:4000`。认证：`Authorization: Bearer <LITELLM_MASTER_KEY>`（key 在 litellm 容器 env 里，脚本用 `os.environ["LITELLM_MASTER_KEY"]` 读，**不要打印**）。
-> 从 nginx 的公共 https 打管理接口会被 admin 403 收口挡住 → 一律进容器打 127.0.0.1:4000。
+> **nginx 收口的真实范围**（`conf.d/sites/litellm-guard.conf`，11/13 server 块 include）：只拦 `^/(?:litellm/)?(?:hermes|dsh|temp|copilot|embedding|honcho|headroom)/(keys?|users?|teams?|…|models?|config|audit|spends?)(/|$|_)` → `/hermes/key/list`、`/hermes/model/info`、`/hermes/config/yaml` 是 403。**`/v1/mcp/server*` 不在拦截范围**：经 nginx `GET /hermes/v1/mcp/server` 是 200（不带 Authorization 也 200，nginx 注入渠道 key），所以读 MCP 清单不必进容器。代价是写方法也放行：空 body `POST /hermes/v1/mcp/server` 会真的 201 建一条 `server_name=null` 的垃圾行（`LiteLLM_MCPServerTable`），必须 `DELETE /v1/mcp/server/<id>` 清掉——**别用 POST 空 body 探测权限**；真正的管理写操作仍走容器 `127.0.0.1:4000`。
 
 | 方法/路径 | 作用 |
 |---|---|

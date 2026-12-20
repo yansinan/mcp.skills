@@ -29,6 +29,7 @@ metadata:
 |---|---|
 | 要给 LiteLLM 加 MCP 服务器（StepFun/DeepSeek/MiniMax/自建） | §1 + `references/mcp-body.md` |
 | 要用 **DB** 注册/更新 MCP（不走 config.yaml）、改 `allow_all_keys`、LiteLLM 与 MCP 不同主机/netns | §1「DB 注册 MCP」+ `references/mcp-db-registration.md` |
+| 要挂/排查 **LiteAdmin MCP**（官方管理 MCP：MCP 服务器 CRUD、Skills Hub、keys/models；只暴露 65 个 op 怎么办） | §1 + `references/manage-litellm-with-ai-agents.md` |
 | MCP 注册成功但工具列表为空 / 工具调不通 | §1 的三条致命坑 |
 | 要把技能加进 / 搬进 mcpChores（含 references 怎么读） | §1 的「技能库」段 + `references/skill-sync-chain.md` |
 | 模型直连正常、走网关就坏（图片丢失、参数被丢、空流） | §2 + `references/routing-body.md` |
@@ -130,6 +131,8 @@ find <new-skill-dir> -mindepth 2 \( -name README.md -o -name index.md \)
 - **URL 要对「接流量的 LiteLLM」且两台都可达**（nginx `/hermes/` → helix `100.66.66.102:4000` 主 + serverhome `litellm:4000` 备）。MCP 若在 serverhome 的 netns 里（如 headroom-mcp 并入 nginx netns，只有 netns 内 8788、无 docker DNS 名），就给 nginx vhost 加 `location /headroom-mcp/ { proxy_pass http://127.0.0.1:8788/; proxy_http_version 1.1; proxy_set_header Connection ""; proxy_set_header Host "nginx:8788"; proxy_buffering off; proxy_read_timeout 3600s; }`（Host 要命中 MCP 的 `HEADROOM_MCP_ALLOWED_HOSTS`），DB url 写 `https://litellm.tail2e6efb.ts.net/headroom-mcp/mcp`。这是服务端上游路由，不是客户端直连；客户端仍只连 `https://litellm.tail2e6efb.ts.net/hermes/<server_name>/mcp`。
 - 验证四步：DB 回显 url/allow_all_keys → `/v1/mcp/server/health` 该 id `healthy` → 直打 https 上游 initialize 200 + `mcp-session-id` → 带 Hermes key 打 LiteLLM 的 `/hermes/<server_name>/mcp`（initialize → tools/list → tools/call）。经 LiteLLM 的工具名是 `<server_name>-<tool>`（实测 `headroom-headroom_compress|retrieve|stats`）。
 - 其他 DB/API 设置速查（模型 `/model/*`、key `/key/*`、access group/toolset、settings 段 `/config/update`）→ `references/mcp-db-registration.md`；config.yaml 现在只剩 `master_key` 与空 `model_list`。
+- **官方管理 MCP（LiteAdmin MCP）已挂成 DB 里的 MCP 服务 `liteadmin`**（119 工具：MCP 服务器 CRUD 23 + Skills Hub 29 + keys/models/teams/budgets/reporting）。关键坑：HTTP 托管模式容器**不能**设 `LITELLM_API_KEY`（上游 `create_http_app` 会 ValueError 退出）→ 免 key 做法：nginx 在 `/liteadmin-mcp/` 注入 `Authorization: Bearer <admin key>`，LiteLLM 的 `liteadmin` 行 `auth_type: none`；admin 身份要 `/user/new` 建 `user_role: proxy_admin` 用户再 `/key/generate`（GenerateKeyRequest 无 user_role 字段）；网关的 `admin_mcp_permissions.tools` 由**镜像自带的 litellm-admin-mcp catalog** 与 FastAPI 路由求交集决定，v1.115.0-rc.2 自带 65-op 版且 `mcp_management`/`skill_hub` 是懒加载路由 → 需 overlay 镜像 + `LITELLM_DISABLE_LAZY_ROUTES=true` 才见 117/119；改完要重启 connector 刷新 `/openapi.json` schema 缓存，并重启 Hermes gateway 重注册 MCP。→ `references/manage-litellm-with-ai-agents.md`
+- **官方 `litellm-skills` 的 MCP 三件套（add/update/delete-mcp）不必安装**：内容就是 curl `/v1/mcp/server`，与上面 DB 注册章重复；已挂 `liteadmin` 后直接调 `liteadmin-list_mcp_servers` / `create_mcp_server` / `update_mcp_server`（PUT 必带 `server_id`）/ `delete_mcp_server`。官方示例把 `credentials` 写成字符串，实测要 dict（`{"auth_value": …}`）。
 
 ### 接完之后：验证 MCP HTTP 端点本身
 
