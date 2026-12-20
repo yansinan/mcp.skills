@@ -174,23 +174,22 @@ Harness 事实与坑：
 1. 代理注入工具但没给指令：`ccr_inject_tool` 默认 true（日志 `event=tool_injection_decision decision=inject_sticky_replay` 可见），把 `headroom_retrieve` 定义加到请求 tools 里；但 `ccr_inject_system_instructions` 默认 false。长上下文/弱模型光靠工具描述不会主动回捞。
 2. Hermes WebUI 会话里本地插件 `headroom_retrieve` 不出现。两个可能机制（定位/修法见 `hermes-webui-maintenance`「WebUI 会话拿不到插件工具」节）：a) webui server 是长命进程，Hermes PluginManager 只在启动时 discover 一次，进程启动后才装的插件不在 `CLI_TOOLSETS` 里；b) runner 传 `toolsets: []` 时 gateway 把它当 explicit pick，插件 toolset 被丢掉。CLI 会话 `platform_toolsets.cli` 含 `headroom`，所以用 `hermes -z '...'` 对照可确认插件本身 OK。→ 修好前 WebUI 只能靠代理注入的 `headroom_retrieve`（服务端代答，Hermes 不会看到这次调用）。
 
-**修复（已采用）**：Hermes `~/.hermes/SOUL.md` 写一条**静态**规则（不随轮次变，不破 prompt cache；改完要**新会话**才生效，当前会话的 system prompt 已固定）：
+**修复（已采用）**：Hermes `~/.hermes/SOUL.md` 写一条**静态**规则（不随轮次变，不破 prompt cache；改完要**新会话**才生效，当前会话的 system prompt 已固定；同一条规则也可写进 Hermes 长期记忆——每轮注入、立即生效）：
 > 工具输出里出现 `<<ccr:abc…>>` / `[N items compressed … hash=abc]` 标记 = Headroom 压缩标记，不是文件/截断 → 调 `headroom_retrieve(hash=…)`（或 `mcp__headroom__…retrieve`）取回原文，别重跑命令；retrieve 404（TTL/重启）才重跑。
 配合原有 `HEADROOM_CCR_BUFFERED_CHAT_STREAMING=1`（stream 代答必需；否则日志报 `CCR: skipping retrieval-tool injection for OpenAI chat streaming; this path cannot intercept tool calls`）。
 
-**备选（谨慎）**：`HEADROOM_CCR_INJECT_SYSTEM_INSTRUCTIONS=1` 会让代理把「Compressed Context Available + 可用 hashes」追加到 system message 末尾 —— 实测能触发回捞，但 hashes 变化会让 system 每轮不同，破坏 provider 前缀缓存（正常 96% 命中）。只在模型仍不回捞时临时开。
+**不要开** `HEADROOM_CCR_INJECT_SYSTEM_INSTRUCTIONS=1`：它把 `create_system_instructions()`（含随压缩新增而变化的 `Available hashes:` 列表）追加到第一条 system 消息末尾（`tool_injection.py::inject_into_system_message`），该分支无 prefix-freeze 护栏（openai.py ~4686），会打断整个 prompt 前缀缓存（本会话 cache_read 占 ~98%）；且其示例 marker `[N items… hash=abc]` 与实际 `<<ccr:hash,type,size>>` 不符。2026-12-20 在 serverhome `.env` 加过 1，已撤回（未重启）。
 
 **验证**：`python3 scripts/headroom-ccr-e2e-test.py` —— 900 行日志 tool 消息（>8KB）+ `tools=[terminal]`，问最后一行。PASS = 回答含随机 marker + `tool_calls=None`（代理代答）+ `total_retrievals` +1 + 日志有 `CCR: retrieval tool call on the direct chat path` / `CCR: Handling 1 retrieval(s)`。
 
-### 上游社区结论（在 headroomlabs-ai/headroom 的 issue/PR 里搜到的）
+### 社区结论（GitHub headroomlabs-ai/headroom，2026-12-20 查）
+**2026-12-20 已升级**：compose 两处 image 改成 `ghcr.io/headroomlabs-ai/headroom@sha256:613126d0a3ea46b90d8f85d945702417ed5ac5df62f0a2ef17d1a8315b2baf26`（`:main` 拉下来的 digest，钉住防漂），重建 `headroom`+`headroom-mcp` 后 healthy。验证：无系统提示的 e2e（`scripts/headroom-ccr-e2e-test.py --system 'You are a coding agent.'`）PASS，`total_retrievals` 0→1；日志里的 `forwarded_headers_rejected` WARNING 无害。
 
-**2026-12-20 已升级**：compose 两处 image 改成 `ghcr.io/headroomlabs-ai/headroom@sha256:613126d0a3ea46b90d8f85d945702417ed5ac5df62f0a2ef17d1a8315b2baf26`（`:main` 拉下来的 digest，钉住防漂），重建 `headroom`+`headroom-mcp` 后 healthy。验证：无系统提示的 e2e（`scripts/headroom-ccr-e2e-test.py --system 'You are a coding agent.'`）PASS，`total_retrievals` 0→1；旧日志里的 `forwarded_headers_rejected` WARNING 无害。
 
-
-- **官方对「模型不回捞」的修复已进 main**：把 `headroom_retrieve` 的工具描述统一换成强提示文案（「marker 表示内容被删掉了、回答前先调工具别猜、这不是重跑也不是读文件、很便宜」）。v0.46.0 不含该改动 → 升级到更新的 headroom 构建后，上面的 SOUL 提示可省。上游实测：把 `headroom_retrieve(hash=...)` 写进 marker 文本反而更差，所以 marker 文案保持不变。
-- 请求里没有可用的 retrieval 工具时，上游新版本选择不做压缩（避免留下永远取不回的 marker）。
-- streaming chat / Responses / Gemini 路径上的 `headroom_retrieve` 服务端代答在做（尚未合入）。
-- 测量口径（维护者回复）：`savings_percent` 以「全部转发输入」为分母，长会话被 cached 前缀稀释（~1% 属正常），评判压缩看 `new_input_savings_percent`；`--mode token` 会重写历史破坏缓存，cache 模式才冻结旧轮；不想要 retrieve 往返可 `HEADROOM_LOSSLESS`（无 marker，只做 byte-exact 压缩）。另有 retrieve 遥测恒 0、cache_bust 只统计 Anthropic 等已知缺陷。
+- **#5347（2026-12-18 合入 main，未进 v0.46.0）**：把 `headroom_retrieve` 的工具描述换成统一的 `CCR_TOOL_DESCRIPTION`——明说「marker 表示内容被删掉了、回答前先调工具别猜、这不是重跑也不是读文件、很便宜」。这就是本问题的官方修复；升级到含此 commit 的构建后，上面的 SOUL 提示可省。PR 还提到：把 `headroom_retrieve(hash=...)` 写进 marker 文本反而更差（gpt-5.4-mini 1/4 回捞），所以没改 marker 文案。
+- **#5344 / #5345**：请求里没有可用的 retrieval 工具时不做压缩（不留死 marker）。
+- **#5343（open）**：streaming chat / Responses / Gemini 路径上也服务端代答 `headroom_retrieve`。
+- **#4918（issue，维护者长回复）**：`savings_percent` 是「全部转发输入」口径，长会话被 cached 前缀稀释（~1% 正常），要评判压缩看 `new_input_savings_percent`；`--mode token` 会重写历史破坏缓存，cache 模式才冻结旧轮；不想要 retrieve 往返可 `HEADROOM_LOSSLESS`（无 marker，停止在 byte-exact fold）。另有 retrieve 遥测恒 0、cache_bust 计数仅 Anthropic 等已知 bug。
 
 ## 统计读数（做测量/评估时用）
 
@@ -202,11 +201,14 @@ Harness 事实与坑：
 
 ## 工具输出被压成 `<<ccr:...>>` 时怎么读
 
-被压的 tool 输出在对话里只剩一行 `<<ccr:hash,string,NKB>>`，模型看不到内容。**不要重跑命令**（重跑比回捞贵），按顺序试：
+被压的 tool 输出在对话里只剩一行 `<<ccr:hash,string,NKB>>`，模型看不到内容。**不要重跑命令，也不要写临时文件再 read 中转**（两者都比回捞贵），按顺序试：
 
-1. `POST https://litellm.tail2e6efb.ts.net/headroom/v1/retrieve`，body `{"hash":"<hash>"}`（headroom 与 nginx 共享 netns 后可过 loopback 守卫，返回含原文的 JSON）。返回体本身也可能被压 → 用 `curl -o` 落盘再分块读。
-2. 大输出改为「生成端落盘 + 分块读」：命令输出重定向到文件，再 `read_file` 每次 ≤ 40 行（整块读仍会被压）；先 `wc -c` 看大小。
-3. 小 JSON/摘要一次输出尽量小（过几百字节后容易被压）。
+1. 直接调 `headroom_retrieve(hash="<hash>")`：该工具由 Headroom 在请求期注入（`ccr_inject_tool` 默认 true，Phase 2 tool injection），WebUI 会话无需本地插件也有；另有 MCP 别名 `mcp__headroom__headroom_headroom_retrieve`（deferred，需 tool_search → tool_describe → tool_call）。成功与否看 `/headroom/stats` 的 `ccr_retrievals` 或 `/headroom/v1/retrieve/stats` 的 `total_retrievals` 是否 +1。
+2. HTTP 兜底：`POST https://litellm.tail2e6efb.ts.net/headroom/v1/retrieve`，body `{"hash":"<hash>"}`（headroom 与 nginx 共享 netns 后可过 loopback 守卫，返回含原文的 JSON）。返回体本身也可能被压 → 用 `curl -o` 落盘再分块读。
+3. 大输出改为「生成端落盘 + 分块读」：命令输出重定向到文件，再 `read_file` 每次 ≤ 40 行（整块读仍会被压）；先 `wc -c` 看大小。
+4. 小 JSON/摘要一次输出尽量小（过几百字节后容易被压）。
+
+marker 形状：实际是 `<<ccr:hash,type,size>>`，`ccr.mdx` 示例写的是 `[N items compressed to M. Retrieve more: hash=abc123]`，两者同义；不要因为对不上就当成截断。
 
 ## 容器重建/重启会打断在途回合
 
