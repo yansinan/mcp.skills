@@ -75,7 +75,7 @@ Pitfall：`~/.hermes/config.yaml` 被文件工具（write_file/patch）拒绝（
 - `require_loopback`（`headroom/proxy/loopback_guard.py`）要求 peer IP 与 `Host` 头**同时**是 loopback，否则 `HTTPException(404)`，返回空 body 的 `{"detail":"Not Found"}`——故意伪装成无此路由。
 - 实测判别：经 nginx 或从 serverhome 宿主机 `curl 127.0.0.1:3999` 都 404（容器看到的 peer 是 docker 网关，非 loopback）；容器内 `127.0.0.1:8787` 才返回真 handler 响应 `{"detail":"Entry not found (CCR TTL: 1800 seconds)"}`。
 - 没有环境变量能放行 retrieve（`HEADROOM_COMPRESS_ALLOW_REMOTE` 只作用于 `/v1/compress`）。所以**不要在 nginx 上反复排查这个 404**。
-- 影响与真实状态：远程（经 nginx）的 Hermes 插件 HTTP 回捞永远 404，插件装了也只是「备而不可用」。唯一替代是代理侧 CCR 服务端拦截（OpenAI/Anthropic 路径：响应里**只有** `headroom_retrieve` 调用时由代理查 CCR 存储续写；混合响应仍下发客户端 → 插件执行 → 404），但该路径成立还缺两个前提：
+- 影响与真实状态：**方案 B 之前**经 nginx 的 retrieve 永远 404（插件「备而不可用」）；**方案 B 之后（headroom 并入 nginx netns，2026-12-19 落地）经 nginx 的 `/v1/retrieve*` 已可直接用**——假 hash 返回真 handler 的 `{"detail":"Entry not found (CCR TTL: 1800 seconds)"}`，插件 HTTP 回捞与代理侧 CCR 都可工作；只有 peer/Host 不是 loopback 时才再出现 `{"detail":"Not Found"}`。另一条路是代理侧 CCR 服务端拦截（OpenAI/Anthropic 路径：响应里**只有** `headroom_retrieve` 调用时由代理查 CCR 存储续写；混合响应仍下发客户端 → 插件执行 → 404），但该路径成立还缺两个前提：
   - 流式 `/v1/chat/completions` 需要 `HEADROOM_CCR_BUFFERED_CHAT_STREAMING=1` 才会代答（默认 false）；**2026-12-19 已按方案 A 启用**（dr 批准），见下节「方案 A」；
   - CCR store 里真的有条目。容器内 loopback 查（容器无 curl）：`docker exec headroom python3 -c "import urllib.request,json; d=json.loads(urllib.request.urlopen('http://127.0.0.1:8787/v1/retrieve/stats').read()); print(d['store'])"` — `entry_count` / `total_retrievals` 为 0 说明连可取回的 hash 都没有（日志 `TOIN: ... 0 retrievals, 0.0% retrieval rate` 同义）。
   启用后验证结果（2026-12-19）：stream 请求日志出现 `CCR: buffering streaming chat turn` → `CCR: retrieval tool call on the direct chat path, resolving before replying` → `CCR: Handling 1 retrieval(s) in round 1`；store 增长到 entries 19 / retrievals 3。
@@ -174,13 +174,20 @@ Harness 事实与坑：
 1. 代理注入工具但没给指令：`ccr_inject_tool` 默认 true（日志 `event=tool_injection_decision decision=inject_sticky_replay` 可见），把 `headroom_retrieve` 定义加到请求 tools 里；但 `ccr_inject_system_instructions` 默认 false。长上下文/弱模型光靠工具描述不会主动回捞。
 2. Hermes WebUI 会话里本地插件 `headroom_retrieve` 不出现：webui runner 发 `toolsets: []`，gateway `_resolve_toolsets` 把空列表当 explicit pick，插件 toolset 被 `_unnamed_extension_toolsets` 丢弃（CLI 会话 `platform_toolsets.cli` 含 `headroom`，所以 CLI 有该工具）。→ WebUI 只能靠代理注入的 `headroom_retrieve`（服务端代答，Hermes 不会看到这次调用）。
 
-**修复（已采用）**：Hermes `~/.hermes/SOUL.md` 写一条**静态**规则（不随轮次变，不破 prompt cache）：
+**修复（已采用）**：Hermes `~/.hermes/SOUL.md` 写一条**静态**规则（不随轮次变，不破 prompt cache；改完要**新会话**才生效，当前会话的 system prompt 已固定）：
 > 工具输出里出现 `<<ccr:abc…>>` / `[N items compressed … hash=abc]` 标记 = Headroom 压缩标记，不是文件/截断 → 调 `headroom_retrieve(hash=…)`（或 `mcp__headroom__…retrieve`）取回原文，别重跑命令；retrieve 404（TTL/重启）才重跑。
 配合原有 `HEADROOM_CCR_BUFFERED_CHAT_STREAMING=1`（stream 代答必需；否则日志报 `CCR: skipping retrieval-tool injection for OpenAI chat streaming; this path cannot intercept tool calls`）。
 
 **备选（谨慎）**：`HEADROOM_CCR_INJECT_SYSTEM_INSTRUCTIONS=1` 会让代理把「Compressed Context Available + 可用 hashes」追加到 system message 末尾 —— 实测能触发回捞，但 hashes 变化会让 system 每轮不同，破坏 provider 前缀缓存（正常 96% 命中）。只在模型仍不回捞时临时开。
 
 **验证**：`python3 scripts/headroom-ccr-e2e-test.py` —— 900 行日志 tool 消息（>8KB）+ `tools=[terminal]`，问最后一行。PASS = 回答含随机 marker + `tool_calls=None`（代理代答）+ `total_retrievals` +1 + 日志有 `CCR: retrieval tool call on the direct chat path` / `CCR: Handling 1 retrieval(s)`。
+
+### 社区结论（GitHub headroomlabs-ai/headroom，2026-12-20 查）
+
+- **#5347（2026-12-18 合入 main，未进 v0.46.0）**：把 `headroom_retrieve` 的工具描述换成统一的 `CCR_TOOL_DESCRIPTION`——明说「marker 表示内容被删掉了、回答前先调工具别猜、这不是重跑也不是读文件、很便宜」。这就是本问题的官方修复；升级到含此 commit 的构建后，上面的 SOUL 提示可省。PR 还提到：把 `headroom_retrieve(hash=...)` 写进 marker 文本反而更差（gpt-5.4-mini 1/4 回捞），所以没改 marker 文案。
+- **#5344 / #5345**：请求里没有可用的 retrieval 工具时不做压缩（不留死 marker）。
+- **#5343（open）**：streaming chat / Responses / Gemini 路径上也服务端代答 `headroom_retrieve`。
+- **#4918（issue，维护者长回复）**：`savings_percent` 是「全部转发输入」口径，长会话被 cached 前缀稀释（~1% 正常），要评判压缩看 `new_input_savings_percent`；`--mode token` 会重写历史破坏缓存，cache 模式才冻结旧轮；不想要 retrieve 往返可 `HEADROOM_LOSSLESS`（无 marker，停止在 byte-exact fold）。另有 retrieve 遥测恒 0、cache_bust 计数仅 Anthropic 等已知 bug。
 
 ## 统计读数（做测量/评估时用）
 
@@ -241,5 +248,5 @@ headroom 的 OpenAI provider 认不出 LiteLLM 的模型组别名（`cheap`/`sub
 
 1. 看是否 200：health / models / chat 三步，确认 nginx 与上游链路通。
 2. 单个端点 404：经 nginx 打 `/headroom/v1/retrieve`——真 handler 返回 `Entry not found (CCR TTL...)`，loopback 守卫返回 `Not Found`。宿主机已无 3999 端口；要直连探测用 `docker exec headroom python3 -c '...urllib...127.0.0.1:8787...'`（与 nginx 共享 netns，打的就是该 netns loopback）。
-3. 插件不生效：确认 `hermes plugins list` 为 enabled、`toolsets` 含 `headroom`，并注意工具只在下一个会话生效（当前会话看不到属正常）；再查上面 `/v1/retrieve/stats` 的 store 是否非 0——store 全 0 时插件和代理侧拦截都无可回捞。
+3. 插件不生效：确认 `hermes plugins list` 为 enabled、`toolsets` 含 `headroom`，并注意工具只在下一个会话生效（当前会话看不到属正常）；**注意 WebUI 会话即便配置都对也可能看不到插件工具**（webui runner 发 `toolsets: []` → gateway 当 explicit pick 把插件 toolset 丢掉，见「回捞率为 0」节；用 `hermes -z '...'` 一次性 CLI 会话对照即可确认插件本身 OK）；再查上面 `/v1/retrieve/stats` 的 store 是否非 0——store 全 0 时插件和代理侧拦截都无可回捞。
 4. WebUI 里 headroom 模型列表不全（只显示 config 手写的 minimax）是 WebUI 选择器行为，不是 headroom 问题——按 `hermes-webui-maintenance` 的「模型选择器列表不全」一节给该 custom provider 加 `models_discovered: true` 再 `/api/models/refresh`。
