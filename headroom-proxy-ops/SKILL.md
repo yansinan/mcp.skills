@@ -174,7 +174,7 @@ Harness 事实与坑：
 1. 代理注入工具但没给指令：`ccr_inject_tool` 默认 true（日志 `event=tool_injection_decision decision=inject_sticky_replay` 可见），把 `headroom_retrieve` 定义加到请求 tools 里；但 `ccr_inject_system_instructions` 默认 false。长上下文/弱模型光靠工具描述不会主动回捞。
 2. Hermes WebUI 会话里本地插件 `headroom_retrieve` 不出现。两个可能机制（定位/修法见 `hermes-webui-maintenance`「WebUI 会话拿不到插件工具」节）：a) webui server 是长命进程，Hermes PluginManager 只在启动时 discover 一次，进程启动后才装的插件不在 `CLI_TOOLSETS` 里；b) runner 传 `toolsets: []` 时 gateway 把它当 explicit pick，插件 toolset 被丢掉。CLI 会话 `platform_toolsets.cli` 含 `headroom`，所以用 `hermes -z '...'` 对照可确认插件本身 OK。→ 修好前 WebUI 只能靠代理注入的 `headroom_retrieve`（服务端代答，Hermes 不会看到这次调用）。
 
-**修复（已采用）**：Hermes `~/.hermes/SOUL.md` 写一条**静态**规则（不随轮次变，不破 prompt cache；改完要**新会话**才生效，当前会话的 system prompt 已固定；同一条规则也可写进 Hermes 长期记忆——每轮注入、立即生效）：
+**修复（2026-12-20 定稿）**：升级到含 #5347 的 main 镜像后，固定的 `CCR_TOOL_DESCRIPTION` 已能让模型自己回捞（无系统提示的 e2e PASS，见下）；因此 dr 决定**去掉** `~/.hermes/SOUL.md` 里的「压缩标记必须回捞」静态规则（2026-12-20 已删，备份 `~/.hermes/SOUL.md.bak.*`）。`HEADROOM_CCR_BUFFERED_CHAT_STREAMING=1` 仍必需（stream 代答；否则日志报 `CCR: skipping retrieval-tool injection for OpenAI chat streaming; this path cannot intercept tool calls`）。历史做法（仅参考，勿再用）：在 SOUL/长期记忆里写静态规则；配合 `retrieve 404 才重跑` 这类说明。
 > 工具输出里出现 `<<ccr:abc…>>` / `[N items compressed … hash=abc]` 标记 = Headroom 压缩标记，不是文件/截断 → 调 `headroom_retrieve(hash=…)`（或 `mcp__headroom__…retrieve`）取回原文，别重跑命令；retrieve 404（TTL/重启）才重跑。
 配合原有 `HEADROOM_CCR_BUFFERED_CHAT_STREAMING=1`（stream 代答必需；否则日志报 `CCR: skipping retrieval-tool injection for OpenAI chat streaming; this path cannot intercept tool calls`）。
 
@@ -182,8 +182,19 @@ Harness 事实与坑：
 
 **验证**：`python3 scripts/headroom-ccr-e2e-test.py` —— 900 行日志 tool 消息（>8KB）+ `tools=[terminal]`，问最后一行。PASS = 回答含随机 marker + `tool_calls=None`（代理代答）+ `total_retrievals` +1 + 日志有 `CCR: retrieval tool call on the direct chat path` / `CCR: Handling 1 retrieval(s)`。
 
+### 升级 headroom 镜像（ghcr `:main` → digest 钉住）
+
+当前钉的是 `ghcr.io/headroomlabs-ai/headroom@sha256:613126d0a3ea46b90d8f85d945702417ed5ac5df62f0a2ef17d1a8315b2baf26`（main 构建，revision 3d871e2；旧 0.46.0 = af9f752）。`:main` 是滚动标签，不要长期拿 `:main`/`:latest` 跑生产——每次升级按下面走：
+
+1. `docker -H unix:///run/docker-second.sock pull ghcr.io/headroomlabs-ai/headroom:main`
+2. 读 digest / 构建时间 / revision：`docker -H unix:///run/docker-second.sock inspect <img> --format 'digest={{index .RepoDigests 0}} created={{.Created}} rev={{index .Config.Labels "org.opencontainers.image.revision"}}'`。判断是否含目标修复看 revision 和 `Created`，**不要信 `headroom.__version__`**（main 上可能还是旧号）。
+3. 先在镜像里确认行为常量再切：`docker run --rm --entrypoint python3 <img> -c "from headroom.ccr.tool_injection import CCR_TOOL_DESCRIPTION; print(CCR_TOOL_DESCRIPTION[:160])"`
+4. 备份 compose，把 `headroom` 与 `headroom-mcp` **两处** image 都改成 `<repo>@sha256:...`（digest 形式，防回退），`docker ... compose config >/dev/null` 校验
+5. `docker -H unix:///run/docker-second.sock compose up -d --no-deps --force-recreate headroom headroom-mcp` —— `headroom-mcp` 与 proxy 共用镜像，要一起重建。这会打断在途回合、清空 `/stats` 计数（见「容器重建/重启会打断在途回合」）
+6. 验证：等 `/headroom/health` 的 JSON 里 `"ready":true`；`docker ps` 两个容器 healthy；`docker exec headroom env` 里 `HEADROOM_CCR_BUFFERED_CHAT_STREAMING=1`、`HEADROOM_SHELL_RESULT_MIN_CHARS=8000` 仍在且没有 `INJECT_SYSTEM_INSTRUCTIONS`；`hermes mcp test headroom` → Connected 3 tools；跑 `scripts/headroom-ccr-e2e-test.py --system 'You are a coding agent.'` 应 PASS（无系统提示也能回捞）
+7. 新版日志可能多出 `forwarded_headers_rejected` WARNING（对转发头更严），无害。回滚 = 还 `docker-compose.yml.bak.<ts>` 再同一条 recreate 命令。
+
 ### 社区结论（GitHub headroomlabs-ai/headroom，2026-12-20 查）
-**2026-12-20 已升级**：compose 两处 image 改成 `ghcr.io/headroomlabs-ai/headroom@sha256:613126d0a3ea46b90d8f85d945702417ed5ac5df62f0a2ef17d1a8315b2baf26`（`:main` 拉下来的 digest，钉住防漂），重建 `headroom`+`headroom-mcp` 后 healthy。验证：无系统提示的 e2e（`scripts/headroom-ccr-e2e-test.py --system 'You are a coding agent.'`）PASS，`total_retrievals` 0→1；日志里的 `forwarded_headers_rejected` WARNING 无害。
 
 
 - **#5347（2026-12-18 合入 main，未进 v0.46.0）**：把 `headroom_retrieve` 的工具描述换成统一的 `CCR_TOOL_DESCRIPTION`——明说「marker 表示内容被删掉了、回答前先调工具别猜、这不是重跑也不是读文件、很便宜」。这就是本问题的官方修复；升级到含此 commit 的构建后，上面的 SOUL 提示可省。PR 还提到：把 `headroom_retrieve(hash=...)` 写进 marker 文本反而更差（gpt-5.4-mini 1/4 回捞），所以没改 marker 文案。
