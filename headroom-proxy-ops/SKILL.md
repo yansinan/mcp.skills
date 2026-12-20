@@ -32,7 +32,7 @@ serverhome 上的 Headroom 上下文压缩代理（headroomlabs-ai/headroom）�
 |---|---|
 | 官方源码 | `~/workspace/headroom`（插件在 `plugins/hermes/headroom_retrieve/`，文档 `docs/content/docs/hermes.mdx`、`ccr.mdx`） |
 | 部署目录 | `~/workspace/headroom.docker`（docker compose + `.env`） |
-| 容器 | `headroom`，`ghcr.io/headroomlabs-ai/headroom:<ver>`，**`network_mode: container:nginx`（共享 nginx netns，监听 netns 内 8787；不再 publish 3999）** |
+| 容器 | `headroom`，**`ghcr.io/headroomlabs-ai/headroom@sha256:613126d0…`（main 2026-12-19 构建 rev 3d871e2，含新的 CCR 工具描述；旧 0.46.0 = af9f752）**，**`network_mode: container:nginx`（共享 nginx netns，监听 netns 内 8787；不再 publish 3999）** |
 | nginx | 容器 `nginx`（`nginxNet` 172.20.0.7），配置在 `~/workspace/dockers/nginx.docker/conf.d/`（bind mount）；`docker exec nginx nginx -s reload` 优雅重载 |
 | 上游 LLM | `OPENAI_TARGET_API_URL=https://litellm.tail2e6efb.ts.net/hermes` |
 | 客户端 base_url | Hermes provider `custom:headroom` → `https://litellm.tail2e6efb.ts.net/headroom/v1`（api_key 留空，鉴权由 nginx 注入） |
@@ -183,6 +183,9 @@ Harness 事实与坑：
 **验证**：`python3 scripts/headroom-ccr-e2e-test.py` —— 900 行日志 tool 消息（>8KB）+ `tools=[terminal]`，问最后一行。PASS = 回答含随机 marker + `tool_calls=None`（代理代答）+ `total_retrievals` +1 + 日志有 `CCR: retrieval tool call on the direct chat path` / `CCR: Handling 1 retrieval(s)`。
 
 ### 上游社区结论（在 headroomlabs-ai/headroom 的 issue/PR 里搜到的）
+
+**2026-12-20 已升级**：compose 两处 image 改成 `ghcr.io/headroomlabs-ai/headroom@sha256:613126d0a3ea46b90d8f85d945702417ed5ac5df62f0a2ef17d1a8315b2baf26`（`:main` 拉下来的 digest，钉住防漂），重建 `headroom`+`headroom-mcp` 后 healthy。验证：无系统提示的 e2e（`scripts/headroom-ccr-e2e-test.py --system 'You are a coding agent.'`）PASS，`total_retrievals` 0→1；旧日志里的 `forwarded_headers_rejected` WARNING 无害。
+
 
 - **官方对「模型不回捞」的修复已进 main**：把 `headroom_retrieve` 的工具描述统一换成强提示文案（「marker 表示内容被删掉了、回答前先调工具别猜、这不是重跑也不是读文件、很便宜」）。v0.46.0 不含该改动 → 升级到更新的 headroom 构建后，上面的 SOUL 提示可省。上游实测：把 `headroom_retrieve(hash=...)` 写进 marker 文本反而更差，所以 marker 文案保持不变。
 - 请求里没有可用的 retrieval 工具时，上游新版本选择不做压缩（避免留下永远取不回的 marker）。
