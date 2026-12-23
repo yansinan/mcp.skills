@@ -147,3 +147,4 @@ MinIO、Backblaze B2、Wasabi、阿里云 OSS 等需要明确 region + endpoint�
 ## 参考文件
 
 - `references/icloud.md` — iCloud Drive + iCloud Photos (SRP auth, 2FA, 国内 ID, ZONE_NOT_FOUND)
+- `references/vfs-cache-forensics.md` — `--vfs-cache-mode full` 缓存取证：目录布局、谁在下载的定位方法、`[vfs]` 段失效坑、ServerHome 2026-12-20 现场画像
