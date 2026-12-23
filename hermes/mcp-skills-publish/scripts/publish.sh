@@ -3,7 +3,9 @@
 #
 # 链路： ~/.hermes/skills/<cat>/<name>/  →  local_share(仓库)  →  git push
 #        →  **并行** pull 到 Helix + Server Home 两处在线检出
-#           {serverhome,helix}:~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills
+#           helix:      ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills
+#           serverhome: /srv/dockers/liteLLM.docker/mcps/hermes-chores.mcp/skills
+#        （serverhome 2026-12-23 目录迁移 workspace -> /srv/dockers）
 #        （主 LiteLLM 在 helix、备在 serverhome；nginx /hermes/ 主要路由到 helix。
 #          只更新一台会出现「推送成功但线上还是旧内容」）
 #
@@ -38,12 +40,26 @@ if [ -n "${SKILLS_REMOTE_TARGETS:-}" ]; then
   TARGETS_STR="$SKILLS_REMOTE_TARGETS"
 else
   _h1="${SKILLS_REMOTE_HOST:-dr@100.66.66.203}"
-  _r1="${SKILLS_REMOTE_REPO:-/home/dr/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills}"
+  _r1="${SKILLS_REMOTE_REPO:-/srv/dockers/liteLLM.docker/mcps/hermes-chores.mcp/skills}"
   _h2="${SKILLS_REMOTE_HOST2:-dr@100.66.66.102}"
   _r2="${SKILLS_REMOTE_REPO2:-/home/dr/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills}"
   TARGETS_STR="${_h1}|${_r1};${_h2}|${_r2}"
 fi
 IFS=';' read -r -a TARGET_ENTRIES <<< "$TARGETS_STR"
+
+# 跳过「本机」目标：ssh 到自己常因 known_hosts / 无私钥失败，
+# 且本机 skills 目录就是该检出的工作树，pull 本身就多余。
+# 匹配依据是本机所有 IP + hostname（如 helix: 100.66.66.102 / 192.168.1.102）。
+_LOCAL_IDS=" $(hostname -I 2>/dev/null) $(hostname 2>/dev/null) "
+_FILTERED=()
+for _t in "${TARGET_ENTRIES[@]}"; do
+  _h="${_t%%|*}"; _h="${_h#*@}"
+  case "$_LOCAL_IDS" in
+    *" $_h "*) printf 'info: 跳过本机目标 %s\n' "$_t" >&2 ;;
+    *) _FILTERED+=("$_t") ;;
+  esac
+done
+TARGET_ENTRIES=("${_FILTERED[@]}")
 [ "${#TARGET_ENTRIES[@]}" -gt 0 ] || { printf '错误: 无远端目标\n' >&2; exit 1; }
 
 t_host() { printf '%s' "${1%%|*}"; }

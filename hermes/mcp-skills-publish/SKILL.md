@@ -17,14 +17,14 @@ serverhome 上跑着多个 MCP（`mcpChores` / `mcpSway` / `mcpCode` / `deepseek
 github.com:yansinan/mcp.skills.git
         ↓  publish.sh 并行 pull --ff-only（两台同时，各自校验 HEAD==本地 + 工作树干净）
 ├─ helix:      ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills   （主 LiteLLM，nginx /hermes/ 主要路由）
-└─ serverhome: ~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills   （备 LiteLLM）
+└─ serverhome: /srv/dockers/liteLLM.docker/mcps/hermes-chores.mcp/skills  （备 LiteLLM；2026-12-23 目录迁移 workspace→/srv/dockers）
         ↓  容器内 bind-mount 为 /mcps/hermes-chores.mcp/skills
 LiteLLM → mcpChores MCP → 每次 tools/list 重新扫描目录，无需重启
 ```
 
 ## 服务端的 Hermes 也读同一份（`local_share` 软链）
 
-helix / serverhome 的 `~/.hermes/skills/local_share` 是指向各自 `~/workspace/liteLLM.docker/mcps/hermes-chores.mcp/skills` 的**符号链接**（与 MCP 容器 bind-mount 的目录是同一份）。所以并行 pull 一次，两台的 Hermes 技能和 LiteLLM MCP 工具同时更新；不要另建独立 clone 或第二套同步。软链必须指向本机路径，不能指向另一台。
+helix / serverhome 的 `~/.hermes/skills/local_share` 是指向各自那份 `mcps/hermes-chores.mcp/skills` 的**符号链接**（helix `~/workspace/liteLLM.docker/...`，serverhome `/srv/dockers/liteLLM.docker/...`）（与 MCP 容器 bind-mount 的目录是同一份）。所以并行 pull 一次，两台的 Hermes 技能和 LiteLLM MCP 工具同时更新；不要另建独立 clone 或第二套同步。软链必须指向本机路径，不能指向另一台。
 
 - Hermes 加载器 `agent/skill_utils.py:iter_skill_index_files` 用 `os.walk(..., followlinks=True)`（带软链环检测），**会**遍历软链目录；`tools/skills_sync.py:_iter_skill_mds` 用 `root.rglob("SKILL.md")`，**不**下钻软链的分类目录——判断「Hermes 是否发现」只能用前者，不要用 rglob 数。
 - 验收用 Hermes 自己的 venv python（三台都是 `~/.hermes/hermes-agent/venv/bin/python`；`serverhome` 可能没有 `.venv`）：
@@ -56,6 +56,9 @@ $S hermes/new-skill other/skill # 发布多个
 - **不要手敲 git 序列。** 这套流程存在的唯一理由就是「每次都重新摸索太费 token」——需要新行为时改 `scripts/publish.sh`，不要在会话里临时拼 `git add/commit/push` + ssh pull。脚本改动本身就是一次正常发布。（这条针对 `mcpChores`，它有脚本；其它 MCP 没有脚本，按下节的显式命令走。）
 - 技能若还在仓库外（如 `devops/xxx`），脚本会先 `mv` 进仓库再提交。
 - 提交信息可用 `SKILLS_COMMIT_MSG` 覆盖，默认 `chore(skills): publish <paths>`。
+- **在 helix 本机发布时**，默认第二个 target `dr@100.66.66.102`（本机自己，ssh 到本机常因 known_hosts / 无私钥失败）由脚本按本机 IP/hostname 自动跳过，不必再设 `SKILLS_REMOTE_TARGETS`（本机 `~/.hermes/skills/local_share` 已是该检出的软链/工作树）。
+- **push 被拒（non-fast-forward）且本地是 detached HEAD**（submodule）：`git fetch origin main && git rebase origin/main && git push origin HEAD:main`；push 失败时脚本不会做远端 pull，需手动补：`ssh dr@100.66.66.203 "git -C /srv/dockers/liteLLM.docker/mcps/hermes-chores.mcp/skills pull --ff-only origin main"`，再比两边 `git log --oneline -1` 一致。
+- **线上验收**：`tool_call mcpChores_<技能名下划线> {"grep": "..."}` —— `grep` / `file` 只扫**附件**（references 等），**不扫 SKILL.md 正文**；验证正文改动直接不带参调用看返回内容。
 
 ## 它替你做的校验
 
@@ -80,13 +83,13 @@ find ~/workspace -maxdepth 4 -type d -name "<skill>"
 git -C <检出目录> remote -v                     # 得到 github 仓库地址与分支
 
 # 2 serverhome 上服务端读哪个目录
-ssh dr@100.66.66.203 'ls -d ~/workspace/liteLLM.docker/mcps/*/'
-ssh dr@100.66.66.203 'grep -A6 "<mcp名>:" ~/workspace/liteLLM.docker/config.yaml'
-#    args 形如 [/mcps/<mcp名>/<server>.py]  =>  宿主目录 ~/workspace/liteLLM.docker/mcps/<mcp名>/
+ssh dr@100.66.66.203 'ls -d /srv/dockers/liteLLM.docker/mcps/*/'
+ssh dr@100.66.66.203 'grep -A6 "<mcp名>:" /srv/dockers/liteLLM.docker/config.yaml'
+#    args 形如 [/mcps/<mcp名>/<server>.py]  =>  宿主目录 /srv/dockers/liteLLM.docker/mcps/<mcp名>/
 #    docker-compose 的 ./mcps:/mcps 把它映射成容器里的 /mcps
 
 # 3 那个目录是不是 git 检出（决定怎么同步）
-ssh dr@100.66.66.203 'cd ~/workspace/liteLLM.docker/mcps/<mcp名> && git remote -v && git log --oneline -1'
+ssh dr@100.66.66.203 'cd /srv/dockers/liteLLM.docker/mcps/<mcp名> && git remote -v && git log --oneline -1'
 ```
 
 已知的两类链：
@@ -103,7 +106,7 @@ git add <只点名的路径>                    # 禁 -A
 git commit -m "..."
 git push origin master
 
-ssh dr@100.66.66.203 'cd ~/workspace/liteLLM.docker/mcps/<mcp名> && \
+ssh dr@100.66.66.203 'cd /srv/dockers/liteLLM.docker/mcps/<mcp名> && \
   git fetch origin --quiet && \
   { [ "$(git rev-parse --abbrev-ref HEAD)" = HEAD ] && git checkout master --quiet || true; } && \
   git pull --ff-only origin master'
@@ -120,7 +123,7 @@ tool_call <mcp>_<skill>        # 看返回内容里有没有你新写的那句
 **要不要重启服务，用代码判断不要猜：**
 
 ```bash
-grep -nE "def load_entries|lru_cache|rglob|glob" ~/workspace/liteLLM.docker/mcps/<mcp名>/<server>.py
+grep -nE "def load_entries|lru_cache|rglob|glob" /srv/dockers/liteLLM.docker/mcps/<mcp名>/<server>.py
 ```
 
 `rglob` / `load_entries` 出现在请求处理路径里 ⇒ 每次重扫、不缓存、**pull 完即生效**。重启 LiteLLM 是全机群动作（影响所有模型路由），没有缓存证据不要做。
@@ -137,7 +140,7 @@ x1tablet 的工作树里，curator 会把技能移进 `.archive/`，于是工作
 `mcp-server.py` 的 `handle_list_tools()` 每次都重新调用 `load_entries(CONTENT_DIR)`，没有任何缓存。重启 LiteLLM 会影响整个机群的模型路由，纯属多余。验证方式：
 
 ```bash
-ssh dr@100.66.66.203 'cd /home/dr/workspace/liteLLM.docker/mcps/hermes-chores.mcp && \
+ssh dr@100.66.66.203 'cd /srv/dockers/liteLLM.docker/mcps/hermes-chores.mcp && \
   python3 -c "import importlib.util as u; s=u.spec_from_file_location(\"m\",\"mcp-server.py\"); \
   m=u.module_from_spec(s); s.loader.exec_module(m); \
   print(len(m.load_entries(m.CONTENT_DIR)))"'
@@ -156,9 +159,12 @@ ssh dr@100.66.66.203 'cd /home/dr/workspace/liteLLM.docker/mcps/hermes-chores.mc
 - 别 `git checkout -- ` / `git reset --hard`（会还原文件或清掉标记）
 - 查看：`git ls-files -v | grep '^S'`；撤销单条：`git update-index --no-skip-worktree <path>`
 
+**7. serverhome 的目录迁移（2026-12-23）。**
+`serverhome:~/workspace/liteLLM.docker` 已整体迁到 `/srv/dockers/liteLLM.docker`（`publish.sh` 默认 target 已同步更新）。迁移后 serverhome 的 `mcps/hermes-chores.mcp/skills` 一度只是普通拷贝、没有 `.git`，表现为 `publish.sh` 报错 `couldn't find remote ref main`（pull 打到了外层 liteLLM.docker 仓库）。修法：在该目录 `git init -b main && git remote add origin git@github.com:yansinan/mcp.skills.git && git fetch origin && git reset --mixed origin/main && git config core.fileMode false && git branch --set-upstream-to=origin/main main`——`core.fileMode false` 必需（该文件系统文件全为 755，否则 200+ 个 mode change 让远端校验「工作树干净」永远失败）。
+
 ## 相关文件
 
 - `scripts/publish.sh` —— 本技能的执行体，5.5 KB bash，无外部依赖
-- serverhome 侧配置：`~/workspace/liteLLM.docker/config.yaml` 的 `mcpChores` 段
+- serverhome 侧配置：`/srv/dockers/liteLLM.docker/config.yaml` 的 `mcpChores` 段
   （`transport: stdio`，`args: [/mcps/hermes-chores.mcp/mcp-server.py]`）；其它 MCP（`mcpSway` / `mcpCode` / `deepseek-search` / `minimax-search`）在同一文件里各有段落，`args` 直接给出容器内路径
-- compose 挂载：`~/workspace/liteLLM.docker/docker-compose.yml` 的 `./mcps:/mcps`
+- compose 挂载：`/srv/dockers/liteLLM.docker/docker-compose.yml` 的 `./mcps:/mcps`
