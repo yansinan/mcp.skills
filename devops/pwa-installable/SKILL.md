@@ -8,7 +8,7 @@ tags: [pwa, webmanifest, apple-touch-icon, icons, ios, nginx, mime, static-deplo
 metadata:
   hermes:
     tags: [pwa, webmanifest, apple-touch-icon, icons, ios, nginx, mime, static-deploy]
-    related_skills: [primary-school-mathematics, mcp-skills-publish]
+    related_skills: [nginx-subdomain-proxy, mcp-skills-publish]
 ---
 
 # PWA 主屏幕安装（iOS standalone + 自定义图标）
